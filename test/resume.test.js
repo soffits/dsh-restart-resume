@@ -223,7 +223,7 @@ test('a scan after a reload says the reload cut the turn, not a restart', async 
 	const result = await scan({ ...deps, cause: 'reload', cutNotBefore: cut - 30_000, bootTime: 0 });
 	assert.deepEqual(continued(result), { roots: ['R'], children: ['C'] });
 	const sent = calls.filter((c) => c[0] === 'send' || c[0] === 'followup').flatMap((c) => c.flat(2));
-	assert.ok(sent.some((text) => typeof text === 'string' && text.includes('part of DSH was reloaded')));
+	assert.ok(sent.some((text) => typeof text === 'string' && text.includes('Part of the harness was reloaded')));
 	assert.ok(!sent.includes(ROOT_TEXT) && !sent.includes(CHILD_TEXT));
 	assert.equal(cutText('reload', true).includes('Continue your task'), true);
 });
