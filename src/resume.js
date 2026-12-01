@@ -12,10 +12,10 @@
  */
 import { assess, NOTICE_KIND, parentShutDown } from './detect.js';
 
-/** What cut the turn, as the notice says it: the whole of DSH restarted, or part of it was reloaded in place. */
+/** What cut the turn, as the notice says it: the whole harness restarted, or part of it was reloaded in place. */
 const CAUSES = {
-	restart: { what: 'DSH restarted', down: 'DSH was down (a tool server not connected, a connection refused)' },
-	reload: { what: 'part of DSH was reloaded after a profile change', down: 'the reload ran (a tool server not connected, a connection refused)' },
+	restart: { what: 'The harness restarted', down: 'the harness was down (a tool server not connected, a connection refused)' },
+	reload: { what: 'Part of the harness was reloaded after a profile change', down: 'the reload ran (a tool server not connected, a connection refused)' },
 };
 
 /** The notice for a turn the cause cut off; `child` addresses a subagent instead of a root session. */
@@ -37,7 +37,7 @@ export const CHILD_TEXT = cutText('restart', true);
 export function jobsText(jobs, child) {
 	const list = jobs.map((job) => `${job.id} (${job.label || 'no label'})`).join('; ');
 	const one = jobs.length === 1;
-	return `[Restart Resume] DSH restarted while ${one ? 'a background job' : 'background jobs'} of ${child ? 'yours' : 'this session'} `
+	return `[Restart Resume] The harness restarted while ${one ? 'a background job' : 'background jobs'} of ${child ? 'yours' : 'this session'} `
 		+ `${one ? 'was' : 'were'} running, and the restart killed ${one ? 'it' : 'them'}: ${list}. `
 		+ `${one ? 'It' : 'They'} will not report back. Check what ${one ? 'it was' : 'each was'} doing or waiting for, `
 		+ `and start again what still matters${child ? ', then report to your parent as before' : ''}.`;
@@ -62,7 +62,7 @@ function what(item) {
 /** The line a parent gets about the children continued through it. */
 export function childrenText(ids) {
 	const one = ids.length === 1;
-	return `[Restart Resume] DSH also continued ${one ? 'this subagent' : 'these subagents'} of yours where `
+	return `[Restart Resume] The harness also continued ${one ? 'this subagent' : 'these subagents'} of yours where `
 		+ `${one ? 'it' : 'they'} stopped: ${ids.join(', ')}. ${one ? 'Its result comes' : 'Their results come'} back `
 		+ 'to you as a message when finished; do not send the task again.';
 }

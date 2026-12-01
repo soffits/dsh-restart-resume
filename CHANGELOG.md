@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.5.1]
+
+### Changed
+
+- The notices it injects (the cut turn, lost background jobs, continued subagents) say "the harness" instead of naming one, so they read the same on any harness.
+
 ## [0.5.0]
 
 ### Added
