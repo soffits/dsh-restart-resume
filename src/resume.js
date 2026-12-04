@@ -1,24 +1,10 @@
-/**
- * The boot scan: find the sessions whose last turn DSH's own shutdown cut off, or whose background
- * jobs it killed while they waited on them, and continue them.
- *
- * Roots get a follow-up message in their own session (and an active goal is armed again, since DSH
- * disarms goals when it loads a session). Subagents cannot be resumed that way (DSH answers
- * "owned by subagent routing"), so each one gets its message from its parent through
- * `subagents.sendMessage`, which cold-resumes it on its own model and preset; the child reports
- * to the parent when it finishes, as it would have. Children go first, and a parent that is
- * resumed too, or is mid-turn already, is told which of its children were continued so it does not
- * hand them the work again.
- */
 import { assess, NOTICE_KIND, parentShutDown } from './detect.js';
 
-/** What cut the turn, as the notice says it: the whole harness restarted, or part of it was reloaded in place. */
 const CAUSES = {
 	restart: { what: 'The harness restarted', down: 'the harness was down (a tool server not connected, a connection refused)' },
 	reload: { what: 'Part of the harness was reloaded after a profile change', down: 'the reload ran (a tool server not connected, a connection refused)' },
 };
 
-/** The notice for a turn the cause cut off; `child` addresses a subagent instead of a root session. */
 export function cutText(cause, child) {
 	const { what, down } = CAUSES[cause];
 	return child
@@ -33,7 +19,6 @@ export function cutText(cause, child) {
 export const ROOT_TEXT = cutText('restart', false);
 export const CHILD_TEXT = cutText('restart', true);
 
-/** The notice for background jobs the restart killed, which will never report back. */
 export function jobsText(jobs, child) {
 	const list = jobs.map((job) => `${job.id} (${job.label || 'no label'})`).join('; ');
 	const one = jobs.length === 1;
@@ -43,7 +28,6 @@ export function jobsText(jobs, child) {
 		+ `and start again what still matters${child ? ', then report to your parent as before' : ''}.`;
 }
 
-/** The texts of one session's notice: the cut turn, the jobs it lost, or both. */
 export function noticeTexts(item, cause = 'restart') {
 	const texts = [];
 	if (item.cut) texts.push(cutText(cause, item.child));
@@ -51,7 +35,6 @@ export function noticeTexts(item, cause = 'restart') {
 	return texts;
 }
 
-/** What happened to a session, for the decision log. */
 function what(item) {
 	const parts = [];
 	if (item.cut) parts.push(`turn ${item.cut.turn} ended ${item.cut.kind}`);
@@ -59,7 +42,6 @@ function what(item) {
 	return parts.join('; ');
 }
 
-/** The line a parent gets about the children continued through it. */
 export function childrenText(ids) {
 	const one = ids.length === 1;
 	return `[Restart Resume] The harness also continued ${one ? 'this subagent' : 'these subagents'} of yours where `
@@ -67,26 +49,12 @@ export function childrenText(ids) {
 		+ 'to you as a message when finished; do not send the task again.';
 }
 
-/**
- * Run one scan.
- * @param {object} deps - DSH's services, narrowed (see index.js), plus `now`, `log` and the config.
- * `deps.claims` maps a principal kind to the handler of the plugin that started such turns (see
- * index.js); a cut turn one of them started is handed to it instead of getting a notice.
- * @returns {Promise<{ roots: string[], children: string[], claimed: string[], skipped: { id: string, why: string }[] }>}
- *   the sessions continued, handed over, and left alone with a reason worth logging.
- */
 export async function scan(deps) {
 	const { config, log } = deps;
 	const now = deps.now();
 	const maxAgeMs = config.maxAgeMinutes * 60_000;
-	// A session waiting on a long background job last wrote when it started it, so the window for
-	// lost jobs is the longer one.
 	const listAgeMs = Math.max(maxAgeMs, (config.jobMaxAgeHours ?? 24) * 3_600_000);
-	// Not filtered on `blank`: DSH reports a cold subagent whose turn never finished as blank.
 	const listed = await deps.listSessions();
-	// The list's `updatedAt` is the session's creation or last prompt, not its last write (a
-	// subagent's stays at its first prompt while it works for hours), so it bounds the window only
-	// loosely and every session in it is read.
 	const summaries = listed.filter((s) => !s.running && now - (s.updatedAt ?? 0) <= listAgeMs + 5 * 60_000);
 	const stop = deps.previousStop === undefined ? 'unknown' : new Date(deps.previousStop).toISOString();
 	await log(`scan: ${summaries.length} of ${listed.length} sessions changed recently; previous DSH stop ${stop}`);
@@ -98,7 +66,6 @@ export async function scan(deps) {
 		await log(`skip ${id}: ${why}`);
 	};
 	const wanted = summaries.filter((s) => !(s.parentSessionId === undefined && archived.has(s.sessionId)));
-	// Reading the logs is the scan's whole cost; several at once keep it short.
 	const reads = await mapLimit(wanted, READ_CONCURRENCY, async (summary) => {
 		try {
 			return { snapshot: await deps.readSession(summary.sessionId) };
@@ -171,10 +138,8 @@ export async function scan(deps) {
 	return { roots, children, claimed, skipped };
 }
 
-/** How many session logs the scan reads at once. */
 export const READ_CONCURRENCY = 8;
 
-/** `fn` over `items`, at most `limit` at a time, results in order. */
 async function mapLimit(items, limit, fn) {
 	const out = new Array(items.length);
 	let next = 0;
@@ -188,10 +153,6 @@ async function mapLimit(items, limit, fn) {
 	return out;
 }
 
-/**
- * Hand a cut turn to the plugin that started it (a scheduler, which delivers the run's answer and
- * knows whether the run is still worth finishing). Its answer says whether it continued the turn.
- */
 async function handOver(deps, item, handler, skip) {
 	const kind = item.principal.kind;
 	try {
@@ -207,7 +168,6 @@ async function handOver(deps, item, handler, skip) {
 	return false;
 }
 
-/** The live Agent of a session, loading it when DSH has not. Throws when DSH refuses it. */
 async function agentOf(deps, id) {
 	const live = deps.liveAgent(id);
 	if (live !== undefined) return live;
@@ -227,8 +187,6 @@ async function resumeRoot(deps, item, children, skip) {
 		const agent = await agentOf(deps, item.id);
 		const texts = noticeTexts(item, deps.cause);
 		const message = notice(deps, children ? [...texts, childrenText(children)] : texts);
-		// A turn may have started meanwhile: a child continued a moment ago that already reported
-		// back. That turn still needs to know its own task was cut, so the notice joins it.
 		const running = agent.status === 'running';
 		if (running) agent.steer(message);
 		else agent.followup(message);
@@ -244,8 +202,6 @@ async function resumeRoot(deps, item, children, skip) {
 
 async function resumeChild(deps, item, skip) {
 	const { log } = deps;
-	// Someone continued it since the scan read its log (its parent, or a person): a notice now
-	// would land in that turn as stale news.
 	if (deps.liveAgent(item.id)?.status === 'running') {
 		await skip(item.id, 'a turn already runs');
 		return false;
@@ -266,8 +222,6 @@ async function resumeChild(deps, item, skip) {
 	}
 }
 
-/** A parent not resumed here: a running one (another plugin resumed it) is told at once; an idle
- *  one needs nothing, since its children's reports wake it with the facts. */
 async function tellParent(deps, parentId, ids) {
 	const agent = deps.liveAgent(parentId);
 	if (agent?.status !== 'running') return;
@@ -279,11 +233,6 @@ async function tellParent(deps, parentId, ids) {
 	}
 }
 
-/**
- * Arm a resumed session's active goal again: activation is per process, so the restart disarmed
- * it, and `goals.resume` is DSH's path for that session-start edge. Paused, blocked, finished or
- * spent goals are left as they are.
- */
 function rearmGoal(deps, agent, id) {
 	const goals = deps.goals;
 	if (goals === undefined || !deps.config.resumeGoals) return;

@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-// End-to-end check on a real DSH, in a throwaway DSH_HOME under .e2e/ (never the live one).
-//
-// A scripted OpenAI-compatible model stands in for a real one, so a run costs nothing and every
-// answer is known. Over ACP a root session starts a subagent; both then sit in a long `sleep`. DSH
-// is stopped (SIGTERM: graceful, or SIGKILL: a hard death) and started again with this plugin. The
-// check passes when the root and the child each get exactly one resume message, both answer it,
-// the root's notice names the child, and a further restart resumes nothing.
-//
-// With `idle`, the root ends its turn after starting the child, so only the child is cut.
-//
-// Usage: node tools/e2e.mjs [term|kill] [idle] [--keep]
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -32,13 +21,8 @@ mkdirSync(state, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (line) => console.log(`[e2e ${new Date().toISOString().slice(11, 19)}] ${line}`);
 
-// ---------------------------------------------------------------------------------------------
-// The scripted model
-
-/** Text of a chat message's content. */
 const textOf = (content) => (typeof content === 'string' ? content : (content ?? []).map((p) => p.text ?? '').join(''));
 
-/** What the scripted model does next for one request. */
 function decide(body) {
 	const messages = body.messages ?? [];
 	const all = messages.map((m) => textOf(m.content)).join('\n');
@@ -63,7 +47,6 @@ function decide(body) {
 	return { who: 'other', text: 'Title' };
 }
 
-/** One streamed chat completion answering `decision`. */
 function stream(res, decision) {
 	res.writeHead(200, { 'content-type': 'text/event-stream' });
 	const chunk = (delta, finish = null) =>
@@ -93,7 +76,6 @@ const server = createServer((req, res) => {
 		try {
 			body = JSON.parse(raw);
 		} catch {
-			// not JSON: answered as "other"
 		}
 		const decision = decide(body);
 		appendFileSync(modelLog, `${JSON.stringify({ at: Date.now(), ...decision, toolNames: undefined })}\n`);
@@ -102,9 +84,6 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const modelPort = server.address().port;
-
-// ---------------------------------------------------------------------------------------------
-// The throwaway DSH
 
 const env = {
 	PATH: process.env.PATH,
@@ -177,7 +156,6 @@ writeFileSync(
 	].join('\n'),
 );
 
-/** One DSH process speaking ACP on stdio. */
 class Dsh {
 	constructor(tag) {
 		this.child = spawn('dsh', ['--profile', 'acp', '--patch', patch], { env, cwd: work, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -239,10 +217,6 @@ class Dsh {
 	}
 }
 
-// ---------------------------------------------------------------------------------------------
-// Reading the logs
-
-/** The events of every session log under the throwaway home, by session id. */
 function sessionLogs() {
 	const out = new Map();
 	const dir = join(home, 'sessions');
@@ -261,7 +235,6 @@ function sessionLogs() {
 	return out;
 }
 
-/** DSH writes its zstd logs as one frame per append; Node's one-shot decoder reads only the first. */
 function decodeFrames(buf) {
 	const parts = [];
 	let off = 0;
@@ -301,9 +274,6 @@ async function until(what, check, timeoutMs = 90_000) {
 	}
 	throw new Error(`timed out waiting for ${what}`);
 }
-
-// ---------------------------------------------------------------------------------------------
-// The run
 
 const failures = [];
 const expect = (ok, line) => {

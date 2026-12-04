@@ -1,4 +1,3 @@
-// The scan against a fake DSH: what is resumed, through whom, in which order, and what a parent is told.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -6,10 +5,8 @@ import { lastCut } from '../src/detect.js';
 import { CHILD_TEXT, childrenText, cutText, ROOT_TEXT, scan } from '../src/resume.js';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'));
-// The fixtures were cut on different days; the window is wide so each still counts.
 const CONFIG = { maxAgeMinutes: 1440 * 3, maxResumes: 3, resumeGoals: true };
 
-/** A fake DSH holding `sessions` ({ id: { header, events } }), none of them loaded. */
 function fakeDsh(sessions, options = {}) {
 	const calls = [];
 	const live = new Map();
@@ -33,7 +30,6 @@ function fakeDsh(sessions, options = {}) {
 				sessionId,
 				updatedAt: now - 60_000,
 				running: options.running?.includes(sessionId) ?? false,
-				// as DSH lists a cold subagent whose turn never finished
 				blank: s.header.origin === 'subagent',
 				parentSessionId: s.header.parentSession,
 			})),
@@ -67,7 +63,6 @@ function fakeDsh(sessions, options = {}) {
 	return { deps, calls };
 }
 
-/** The sessions a scan continued itself. */
 const continued = (r) => ({ roots: r.roots, children: r.children });
 
 const session = (name, header, provider) => {
@@ -157,8 +152,6 @@ test('a scheduled run nobody claims gets a notice like any root; a refused one i
 });
 
 test('a subagent whose list entry still shows its first prompt is read and continued', async () => {
-	// The 19:22Z restart: DSH lists a subagent's `updatedAt` as its creation or last prompt, so a
-	// child working for an hour looked older than the previous process and was never read.
 	const { deps, calls } = fakeDsh({
 		C: session('child-tool-cut', { origin: 'subagent', parentSession: 'P' }),
 		P: session('parent-running'),
@@ -203,8 +196,6 @@ test('a failed resume is logged and the scan goes on', async () => {
 });
 
 test('a child someone continued after the scan read it is left alone', async () => {
-	// The scan lists and reads first; a parent or a person may re-prompt the child before its turn
-	// comes. That turn already carries the work, so no notice joins it.
 	const { deps, calls } = fakeDsh({
 		C: session('child-tool-cut', { origin: 'subagent', parentSession: 'P' }),
 		P: session('parent-running'),

@@ -1,4 +1,3 @@
-// usage: node tools/cuts.mjs <DSH_HOME>/sessions [days=4]: every turn cut by a stop, with its session, kind and the first user message's source
 import { readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";

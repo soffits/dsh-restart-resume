@@ -1,4 +1,3 @@
-// usage: node tools/dump.mjs <session dir or file> [summary|raw]
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
 import { join } from "node:path";

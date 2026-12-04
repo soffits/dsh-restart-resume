@@ -1,6 +1,3 @@
-// usage: node tools/fixture.mjs <sessionDir> <cutSeq> <label> [parentLabel] > out.json
-// Writes the session as it stood at the next boot after the cut at <cutSeq>: every event up to the
-// first activity after the cut is kept; content, tool args and ids are replaced.
 import { execFileSync } from "node:child_process";
 const DUMP = new URL("./dump.mjs", import.meta.url).pathname;
 const [dir, cutSeqArg, label, parentLabel] = process.argv.slice(2);
@@ -24,7 +21,6 @@ for (const l of lines.slice(1)) {
   else if (e.type === "agent/inbox/spliced") data = { target: d.target, inserted: (d.inserted ?? []).map((m) => ({ source: src(m.source) })), ...(d.removedCount ? { removedCount: d.removedCount } : {}) };
   out.push({ type: e.type, seq: e.seq, time: e.time, data });
 }
-// collapse long middles: keep request/header, turn bounds, user messages, last 20 events
 const essential = (e, i) => i >= out.length - 20 || ["turn/start", "turn/end", "user/message", "request/header", "agent/inbox/spliced"].includes(e.type);
 const events = out.filter(essential);
 const h = { origin: header.origin, ...(header.parentSession ? { parentSession: parentLabel ?? "parent" } : {}) };

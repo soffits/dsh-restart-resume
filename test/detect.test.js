@@ -1,5 +1,3 @@
-// Detection rules against real session logs, anonymised: each fixture is a session as it stood
-// when DSH next started after the cut (content, tool data and ids replaced).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -7,7 +5,6 @@ import { assess, lastCut, parentShutDown, resumeStreak, NOTICE_KIND } from '../s
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'));
 const DEFAULTS = { maxAgeMs: 120 * 60_000, maxResumes: 3 };
-/** Judge a fixture a minute after its cut. */
 const judge = (f, options = {}) => {
 	const cut = lastCut(f.events);
 	return assess({ header: f.header, events: f.events, now: (cut?.time ?? 0) + 60_000, ...DEFAULTS, ...options });
@@ -22,8 +19,6 @@ test('a root cut by a graceful stop is resumed, on claude-code too', () => {
 });
 
 test('a subagent cut while DSH ran its tool call is resumed, whatever its provider', () => {
-	// A claude-code child stopped mid-`bash`: the model step had ended, so no provider stream was
-	// open to see the stop. Only DSH's log has it.
 	const verdict = judge(fixture('child-tool-cut'));
 	assert.equal(verdict.resume, true);
 	assert.equal(verdict.child, true);
@@ -60,16 +55,13 @@ test('a subagent cut with its parent counts only when the parent was shut down t
 });
 
 test('a subagent of an idle parent counts when the cut lies at the previous stop', () => {
-	// The parent's last turn completed long before; DSH's teardown cut the child with cause parent.
 	const idleParent = fixture('parent-running').events;
 	const childCut = idleParent.at(-1).time + 3_600_000;
 	assert.equal(parentShutDown(idleParent, childCut, undefined), false, 'no stop recorded: left alone');
 	assert.equal(parentShutDown(idleParent, childCut, childCut + 1500), true, 'cut 1.5 s before the stop');
 	assert.equal(parentShutDown(idleParent, childCut, childCut + 600_000), false, 'a stop ten minutes later is another event');
-	// A parent turn that just completed cut nothing; the stop did.
 	const completed = [...idleParent, { type: 'turn/end', seq: 1, time: childCut - 3000, data: { turn: 9, reason: { kind: 'completed' } } }];
 	assert.equal(parentShutDown(completed, childCut, childCut + 400), true);
-	// A parent turn ended by hand at that moment wins over a stop nearby.
 	const stopped = [...idleParent, { type: 'turn/end', seq: 1, time: childCut - 200, data: { turn: 9, reason: { kind: 'aborted', reason: { kind: 'user' } } } }];
 	assert.equal(parentShutDown(stopped, childCut, childCut + 1500), false);
 });
@@ -85,7 +77,6 @@ test('bookkeeping and waiting input after the cut do not hide it; a new turn doe
 	const f = fixture('child-disposed');
 	const extra = [
 		{ type: 'job/settled', seq: 9001, time: 1, data: {} },
-		// What DSH queues for a parent while it stops that parent's running child (seen in the e2e run).
 		{ type: 'agent/inbox/spliced', seq: 9002, time: 1, data: { target: 'next-step', inserted: [{ source: { kind: 'subagent-settled', form: 'notice' } }] } },
 		{ type: 'session/end-seed', seq: 9003, time: 1, data: {} },
 	];

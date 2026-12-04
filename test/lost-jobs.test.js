@@ -1,13 +1,10 @@
-// Background jobs a restart killed while their session waited on them. Event shapes as DSH
-// 0.2.2-rc.1 writes them (`job/registered`, `job/settled`); DSH keeps its job registry in the
-// process, so a stop leaves the job registered with no settlement in the log.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assess, lostJobs } from '../src/detect.js';
 import { jobsText, ROOT_TEXT, scan } from '../src/resume.js';
 
-const T = 1_794_726_717_539; // a wait job started at 07:11Z
-const STOP = T + 3 * 3_600_000; // DSH stopped three hours later
+const T = 1_794_726_717_539;
+const STOP = T + 3 * 3_600_000;
 const BOOT = STOP + 15_000;
 const NOW = BOOT + 60_000;
 
@@ -68,7 +65,6 @@ test('the scan wakes an idle root and a subagent (through its parent) that lost 
 		now: () => NOW,
 		bootTime: BOOT,
 		previousStop: STOP,
-		// The waiting sessions last wrote three hours before the restart: outside the turn window, inside the job one.
 		listSessions: async () => Object.entries(sessions).map(([sessionId, s]) => ({ sessionId, updatedAt: T + 20_000, running: false, parentSessionId: s.header.parentSession })),
 		readSession: async (id) => ({ session: sessions[id].header, events: sessions[id].events }),
 		archived: () => new Set(),
@@ -90,13 +86,11 @@ test('the scan wakes an idle root and a subagent (through its parent) that lost 
 });
 
 test('a job lost by an earlier restart is not lost again by the next one', () => {
-	// The third start: the job was lost two processes ago and already named in a notice.
 	const named = [...idleWaiting,
 		{ type: 'user/message', seq: 1, time: STOP + 70_000, data: { source: { kind: 'restart-resume' }, content: [{ type: 'text', text: '[Restart Resume] ... killed it: bash-wait (until ...)' }] } },
 		...turn(STOP + 70_001, STOP + 80_000)];
 	const later = STOP + 3_600_000;
 	assert.deepEqual(lostJobs(named, later + 10_000, later), []);
-	// Not named (a cut turn's notice, say), but registered before the previous process started.
 	assert.deepEqual(lostJobs(idleWaiting, later + 10_000, later, BOOT), []);
 	assert.equal(lostJobs(idleWaiting, BOOT, STOP, T - 60_000).length, 1, 'registered in the previous process: lost');
 });

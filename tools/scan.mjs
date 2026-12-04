@@ -1,4 +1,3 @@
-// usage: node tools/scan.mjs <DSH_HOME>/sessions [days=4]: the distinct shapes of turn/end events, with one example each
 import { readdirSync, statSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
