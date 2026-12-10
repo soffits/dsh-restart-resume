@@ -126,3 +126,47 @@ test('a session cut again after each resume stops being resumed', () => {
 		why: 'already resumed 3 times in a row',
 	});
 });
+
+const BOOT = Date.parse('2026-12-10T09:32:24Z');
+const atBoot = (f, options = {}) => assess({ header: f.header, events: f.events, now: BOOT + 70_000, bootTime: BOOT, ...DEFAULTS, ...options });
+
+test('a subagent whose turn a hard stop left open is cut at its last write and resumed through its parent', () => {
+	const f = fixture('child-open-turn');
+	assert.equal(lastCut(f.events), undefined, 'the log itself ends inside turn 121');
+	const verdict = atBoot(f);
+	assert.equal(verdict.resume, true);
+	assert.equal(verdict.child, true);
+	assert.equal(verdict.parentId, 'parent');
+	assert.equal(verdict.cut.kind, 'interrupted');
+	assert.equal(verdict.cut.open, true);
+	assert.equal(verdict.cut.turn, 121);
+	assert.equal(verdict.cut.time, f.events.at(-1).time);
+});
+
+test('a root whose turn a hard stop left open is resumed in its own session', () => {
+	const f = fixture('child-open-turn');
+	const verdict = atBoot({ header: {}, events: f.events });
+	assert.equal(verdict.resume, true);
+	assert.equal(verdict.child, false);
+	assert.equal(verdict.cut.open, true);
+	assert.equal(verdict.principal, undefined);
+});
+
+test('an open turn keeps the age, reload and streak rules of any cut', () => {
+	const f = fixture('child-open-turn');
+	assert.deepEqual(atBoot(f, { maxAgeMs: 60_000 }), { resume: false, why: 'cut too long ago' });
+	assert.deepEqual(atBoot(f, { cutNotBefore: f.events.at(-1).time + 1 }), { resume: false, why: 'cut before the reload' });
+	const notice = (seq) => ({ type: 'user/message', seq, time: f.events.at(-1).time, data: { role: 'user', source: { kind: NOTICE_KIND, form: 'notice' } } });
+	const reopened = [...f.events.slice(0, 15), notice(37945), ...f.events.slice(15)];
+	assert.deepEqual(atBoot({ header: f.header, events: reopened }, { maxResumes: 1 }), {
+		resume: false,
+		why: 'already resumed 1 times in a row',
+	});
+});
+
+test('an open turn written since this process started is running and left alone', () => {
+	const f = fixture('child-open-turn');
+	const verdict = atBoot(f, { bootTime: f.events.at(-1).time });
+	assert.deepEqual(verdict, { resume: false, why: 'its turn is open and was written in this process' });
+	assert.deepEqual(atBoot(f, { bootTime: 0 }), verdict, 'a reload scan never takes an open turn for a cut');
+});
