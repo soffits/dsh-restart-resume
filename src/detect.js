@@ -130,15 +130,35 @@ function noticeWaiting(events) {
 	return false;
 }
 
-export function assess({ header, events, now, maxAgeMs, maxResumes, bootTime = now, previousStop, previousStart, cutNotBefore }) {
+function openTurn(events) {
+	for (let i = events.length - 1; i >= 0; i -= 1) {
+		if (events[i].type === 'turn/end') return undefined;
+		if (events[i].type === 'turn/start') return events[i].data?.turn;
+	}
+	return undefined;
+}
+
+function closeOpenTurn(events, bootTime) {
+	const turn = openTurn(events);
+	if (turn === undefined) return { events };
+	const last = events[events.length - 1];
+	if ((last.time ?? 0) >= bootTime) return { events, running: true };
+	const end = { type: 'turn/end', seq: last.seq + 1, time: last.time, data: { turn, reason: { kind: 'interrupted' } } };
+	return { events: [...events, end], closed: true };
+}
+
+export function assess({ header, events: logged, now, maxAgeMs, maxResumes, bootTime = now, previousStop, previousStart, cutNotBefore }) {
+	const { events, running, closed } = closeOpenTurn(logged, bootTime);
+	if (running) return { resume: false, why: 'its turn is open and was written in this process' };
 	const child = header.origin === 'subagent' && Boolean(header.parentSession);
 	const jobs = lostJobs(events, bootTime, previousStop, previousStart);
-	const cut = lastCut(events);
+	const tail = lastCut(events);
+	const cut = closed ? { ...tail, open: true } : tail;
 	const turnCut = cut !== undefined && (shutdownCut(cut.kind) || (child && cut.kind === 'parent'));
 	if (!turnCut) {
 		if (jobs.length > 0 && lastTurnStart(events) < bootTime && !noticeWaiting(events))
 			return child ? { resume: true, child, parentId: header.parentSession, jobs } : { resume: true, child, jobs };
-		if (cut === undefined) return { resume: false, why: 'no cut turn at the tail' };
+		if (cut === undefined) return { resume: false, why: 'no turn has ended yet' };
 		return { resume: false, why: `last turn ended ${cut.kind}` };
 	}
 	if (now - cut.time > maxAgeMs) return { resume: false, why: 'cut too long ago' };

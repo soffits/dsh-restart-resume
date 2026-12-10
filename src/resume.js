@@ -37,7 +37,7 @@ export function noticeTexts(item, cause = 'restart') {
 
 function what(item) {
 	const parts = [];
-	if (item.cut) parts.push(`turn ${item.cut.turn} ended ${item.cut.kind}`);
+	if (item.cut) parts.push(`turn ${item.cut.turn} ${item.cut.open ? 'left open' : `ended ${item.cut.kind}`}`);
 	if (item.jobs?.length) parts.push(`lost job(s) ${item.jobs.map((job) => job.id).join(', ')}`);
 	return parts.join('; ');
 }
@@ -55,7 +55,7 @@ export async function scan(deps) {
 	const maxAgeMs = config.maxAgeMinutes * 60_000;
 	const listAgeMs = Math.max(maxAgeMs, (config.jobMaxAgeHours ?? 24) * 3_600_000);
 	const listed = await deps.listSessions();
-	const summaries = listed.filter((s) => !s.running && now - (s.updatedAt ?? 0) <= listAgeMs + 5 * 60_000);
+	const summaries = listed.filter((s) => now - lastWrite(s) <= listAgeMs + 5 * 60_000);
 	const stop = deps.previousStop === undefined ? 'unknown' : new Date(deps.previousStop).toISOString();
 	await log(`scan: ${summaries.length} of ${listed.length} sessions changed recently; previous DSH stop ${stop}`);
 	const archived = deps.archived();
@@ -65,7 +65,8 @@ export async function scan(deps) {
 		skipped.push({ id, why });
 		await log(`skip ${id}: ${why}`);
 	};
-	const wanted = summaries.filter((s) => !(s.parentSessionId === undefined && archived.has(s.sessionId)));
+	for (const s of summaries.filter((s) => s.running)) await skip(s.sessionId, 'a turn runs in this process');
+	const wanted = summaries.filter((s) => !s.running && !(s.parentSessionId === undefined && archived.has(s.sessionId)));
 	const reads = await mapLimit(wanted, READ_CONCURRENCY, async (summary) => {
 		try {
 			return { snapshot: await deps.readSession(summary.sessionId) };
@@ -92,7 +93,7 @@ export async function scan(deps) {
 			cutNotBefore: deps.cutNotBefore,
 		});
 		if (!verdict.resume) {
-			if (verdict.why !== 'no cut turn at the tail' && !verdict.why.startsWith('last turn ended completed'))
+			if (verdict.why !== 'no turn has ended yet' && !verdict.why.startsWith('last turn ended completed'))
 				await skip(id, verdict.why);
 			continue;
 		}
@@ -137,6 +138,8 @@ export async function scan(deps) {
 	for (const [parentId, ids] of continuedByParent) await tellParent(deps, parentId, ids);
 	return { roots, children, claimed, skipped };
 }
+
+const lastWrite = (summary) => Math.max(summary.updatedAt ?? 0, summary.writtenAt ?? 0);
 
 export const READ_CONCURRENCY = 8;
 

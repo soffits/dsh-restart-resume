@@ -20,7 +20,7 @@ function fakeDsh(sessions, options = {}) {
 	});
 	for (const id of options.running ?? []) live.set(id, agent(id));
 	const cutTimes = Object.values(sessions).map((s) => lastCut(s.events)?.time ?? 0);
-	const now = Math.max(...cutTimes) + 60_000;
+	const now = options.now ?? Math.max(...cutTimes) + 60_000;
 	const deps = {
 		config: { ...CONFIG, ...options.config },
 		log: async (line) => calls.push(['log', line]),
@@ -32,6 +32,7 @@ function fakeDsh(sessions, options = {}) {
 				running: options.running?.includes(sessionId) ?? false,
 				blank: s.header.origin === 'subagent',
 				parentSessionId: s.header.parentSession,
+				...options.listed?.[sessionId],
 			})),
 		readSession: async (id) => {
 			if (!sessions[id]) throw new Error(`no session ${id}`);
@@ -226,4 +227,46 @@ test('a scan after a reload leaves a turn cut before the reload alone', async ()
 	const result = await scan({ ...deps, cause: 'reload', cutNotBefore: cut + 1_000, bootTime: 0 });
 	assert.deepEqual(continued(result), { roots: [], children: [] });
 	assert.ok(calls.some((c) => c[0] === 'log' && c[1].includes('cut before the reload')));
+});
+
+const BOOT = Date.parse('2026-12-10T09:32:24Z');
+const DAY = 86_400_000;
+const openTurnDsh = (sessions, options = {}) => {
+	const dsh = fakeDsh(sessions, { now: BOOT + 70_000, ...options });
+	dsh.deps.bootTime = BOOT;
+	return dsh;
+};
+
+test('a long-lived subagent left open by a hard stop is found by its last write and continued through its parent', async () => {
+	const child = session('child-open-turn', { origin: 'subagent', parentSession: 'P' });
+	const lastWrite = child.events.at(-1).time;
+	const listed = { C: { updatedAt: BOOT - 5 * DAY, writtenAt: lastWrite }, P: { updatedAt: BOOT - 5 * DAY } };
+	const { deps, calls } = openTurnDsh({ C: child, P: session('parent-running') }, { listed });
+	const result = await scan(deps);
+	assert.deepEqual(continued(result), { roots: [], children: ['C'] });
+	assert.deepEqual(calls.filter((c) => c[0] === 'send'), [['send', 'P', 'C', [CHILD_TEXT]]]);
+	assert.ok(calls.some((c) => c[0] === 'log' && c[1] === 'resumed C through parent P (turn 121 left open)'));
+	assert.ok(calls.some((c) => c[0] === 'log' && c[1].startsWith('scan: 1 of 2 sessions changed recently')));
+
+	const byPromptOnly = openTurnDsh({ C: child }, { listed: { C: { updatedAt: BOOT - 5 * DAY } } });
+	assert.deepEqual(continued(await scan(byPromptOnly.deps)), { roots: [], children: [] }, 'the last prompt alone dates it days back');
+});
+
+test('a root left open by a hard stop gets its notice in its own session', async () => {
+	const { deps, calls } = openTurnDsh({ R: session('child-open-turn', {}) });
+	assert.deepEqual(continued(await scan(deps)), { roots: ['R'], children: [] });
+	assert.deepEqual(calls.filter((c) => c[0] === 'followup'), [['followup', 'R', [ROOT_TEXT], 'restart-resume']]);
+});
+
+test('an open turn running in this process is left alone, and the scan says why', async () => {
+	const fresh = session('child-open-turn', { origin: 'subagent', parentSession: 'P' });
+	const { deps, calls } = openTurnDsh({ C: fresh, P: session('parent-running'), L: session('root-claude-disposed') }, { running: ['L'] });
+	deps.bootTime = fresh.events.at(-1).time;
+	const result = await scan(deps);
+	assert.deepEqual(continued(result), { roots: [], children: [] });
+	assert.equal(calls.filter((c) => c[0] !== 'log').length, 0);
+	assert.deepEqual(result.skipped, [
+		{ id: 'L', why: 'a turn runs in this process' },
+		{ id: 'C', why: 'its turn is open and was written in this process' },
+	]);
 });

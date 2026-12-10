@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import z from '@deepseek-ai/schemastery';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { scan } from './src/resume.js';
@@ -19,6 +20,19 @@ export const Config = z.object({
 	jobMaxAgeHours: z.natural().min(1).max(168).default(24)
 		.description('A session that started a background job the restart killed is looked at when it wrote within this many hours.'),
 });
+
+async function lastWrites(persistence, signal) {
+	const written = new Map();
+	if (persistence === undefined) return written;
+	for (const snapshot of await persistence.list({ signal })) {
+		const path = snapshot.location?.path;
+		if (path === undefined) continue;
+		try {
+			written.set(snapshot.header.id, (await stat(path)).mtimeMs);
+		} catch {}
+	}
+	return written;
+}
 
 const SCANNED = Symbol.for('dsh-restart-resume.scanned');
 const UNSCANNED_SINCE = Symbol.for('dsh-restart-resume.unscanned-since');
@@ -51,7 +65,11 @@ export function apply(ctx, config) {
 		config,
 		log,
 		now: Date.now,
-		listSessions: async () => (await ctx.sessionController.list({}, AbortSignal.timeout(120_000))).items,
+		listSessions: async () => {
+			const signal = AbortSignal.timeout(120_000);
+			const [listed, written] = await Promise.all([ctx.sessionController.list({}, signal), lastWrites(ctx.get('sessionPersistence'), signal)]);
+			return listed.items.map((s) => (written.has(s.sessionId) ? { ...s, writtenAt: written.get(s.sessionId) } : s));
+		},
 		readSession: (id) => ctx.sessionQuery.readSession(id),
 		archived: () => new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? []),
 		liveAgent: (id) => ctx.agents.get(id),

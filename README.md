@@ -10,12 +10,13 @@ It adds no tools and no UI. Shortly after DSH starts (10 seconds by default, onc
 
 - **Sessions that were waiting on background jobs** the restart killed get a message too, even when their last turn had ended normally. DSH keeps its jobs in the process, so a restart kills every running one (an `until` loop waiting for CI, a `gh run watch`, a long build) and its report never comes; a session that ended its turn waiting for that report would otherwise wait forever. The message names each lost job and asks the model to check what it was doing and start again what still matters. 
 
-A turn counts as cut off when it ended `interrupted` (DSH died) or `aborted` with cause `disposed` (DSH stopped), and no turn has started in the session since. A job counts as killed by the restart when it was registered before the new process started and never settled, or settled by DSH's teardown at the moment the previous process stopped. A subagent whose turn ended with cause `parent` is continued only when DSH's stop did that: its parent's turn was cut off by the same shutdown, or its parent was idle and the cut lies at the moment the previous DSH process stopped (the plugin notes that moment as DSH stops). A parent stopped by hand also stops its children, and those stay stopped.
+A turn counts as cut off when it ended `interrupted` or `aborted` with cause `disposed` (DSH stopped), and no turn has started in the session since. A turn whose DSH died outright (killed, or a container stopped before DSH closed its turns) has no end in the log at all; when its last event was written before the current DSH process started, it counts as cut at that last event, the way DSH itself closes it as `interrupted` when it next loads the session. An open turn written since the current process started is running and is left alone. A job counts as killed by the restart when it was registered before the new process started and never settled, or settled by DSH's teardown at the moment the previous process stopped. A subagent whose turn ended with cause `parent` is continued only when DSH's stop did that: its parent's turn was cut off by the same shutdown, or its parent was idle and the cut lies at the moment the previous DSH process stopped (the plugin notes that moment as DSH stops). A parent stopped by hand also stops its children, and those stay stopped.
 
 Left alone on purpose:
 
 - Turns someone stopped, and turns a fallback plugin handed to another model.
 - Archived root sessions.
+- Sessions with a turn running in the current DSH process.
 - A session that was cut off again right after each of its last three resumes, so a turn that keeps taking DSH down doesn't loop.
 - Anything when the plugin is installed or enabled into a DSH that has been running for more than five minutes: there is no restart to recover from.
 
@@ -35,7 +36,7 @@ ctx.inject(['restartResume'], (sub) => {
 
 Background jobs the restart killed are named in the notice, also the ones the cut turn itself was waiting on, so the model starts them again instead of waiting on a report that never comes.
 
-The scan reads the logs of the sessions DSH lists as created or prompted within `jobMaxAgeHours`, several at a time. When it is done it writes `last-scan.json` next to `resume.log`: `boot`, `startedAt`, `doneAt`, and the session ids it continued (`roots`, `children`), handed to their owner (`claimed`), and left alone with a reason (`skipped`, `{ id, why }`). A check after a restart reads that record rather than racing the scan.
+The scan reads the logs of the sessions whose log file was written within `jobMaxAgeHours` (or, where DSH's storage names no file, that DSH lists as created or prompted within it), several at a time. When it is done it writes `last-scan.json` next to `resume.log`: `boot`, `startedAt`, `doneAt`, and the session ids it continued (`roots`, `children`), handed to their owner (`claimed`), and left alone with a reason (`skipped`, `{ id, why }`). A check after a restart reads that record rather than racing the scan.
 
 Every decision is written to `resume.log` in `~/.local/state/dsh-restart-resume` (or `$XDG_STATE_HOME/dsh-restart-resume`, or `DSH_RESTART_RESUME_STATE_DIR`), next to `stopped.json`, the time DSH last stopped.
 

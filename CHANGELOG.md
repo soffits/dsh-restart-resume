@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.5.2]
+
+### Fixed
+
+- A session whose turn a hard stop left open (no `turn/end` in its log) is continued like an `interrupted` one when its last event predates the new process; one written since is left alone with a log line.
+- The scan window goes by the session log's last write, not by DSH's `updatedAt` (creation or last human prompt): a long-lived subagent that only hears from its parent was never looked at once it was a day old.
+- Sessions with a running turn in the window are logged as skipped instead of dropped silently.
+
 ## [0.5.1]
 
 ### Changed
