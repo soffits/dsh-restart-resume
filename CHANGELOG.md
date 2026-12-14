@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Runs on DSH 0.3: `engines.dsh` and the `@deepseek-ai/dsh-llm` peer are `>=0.2.2-rc.1 <0.4.0-0`. Nothing else changed; the end-to-end checks pass on 0.2.2-rc.5 and 0.3.0-rc.1.
+
 ## [0.5.2]
 
 ### Fixed

@@ -54,6 +54,8 @@ dsh plugin --profile web add @soffits/dsh-restart-resume
 
 The bundle adds one host row, `restart-resume`. It takes effect at the next DSH start.
 
+It runs on DSH 0.2.2 and 0.3. DSH 0.3 ships an optional bundle of its own, `@deepseek-ai/dsh-session-auto-resume` (off unless you switch on "Session auto-resume" under the Plugins page's experimental plugins, or mount its `session-auto-resume` row). It continues top-level sessions but never subagents. If both are on, it continues a cut top-level turn first and this plugin leaves that session alone, because it sees the newer turn; subagents and lost background jobs are still handled here.
+
 ## Settings
 
 | Key | Default | |
