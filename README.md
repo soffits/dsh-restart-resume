@@ -2,7 +2,7 @@
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that continues the turns a DSH restart cut off, subagents included. Without it, every session that was working when DSH stopped sits there until someone types "continue", and a subagent cut off mid-task never comes back at all.
 
-It adds no tools and no UI. Shortly after DSH starts (10 seconds by default, once DSH has loaded its sessions) it looks once at the sessions that changed recently and continues the ones whose last turn was cut off by DSH going away, or whose background jobs it killed:
+It adds no tools and no UI. As soon as DSH has loaded its plugins (at the latest after 10 seconds by default) it looks once at the sessions that changed recently and continues the ones whose last turn was cut off by DSH going away, or whose background jobs it killed:
 
 - **Root sessions** get a follow-up message in their own session saying the turn was cut off, asking the model to continue and to check the effects of a cut-off tool call before running it again. An active goal, which DSH disarms when it loads a session, is armed again.
 - **Subagents** can't be resumed that way: DSH refuses to load one on its own ("owned by subagent routing"). Each gets its message from its parent instead (`subagents.sendMessage`), which brings the child back on its own model and preset. It then reports to its parent when it finishes, as it would have.
@@ -44,7 +44,7 @@ Every provider is handled the same way, because only DSH's session log sees ever
 
 ## Reloads
 
-A profile change can reload part of a running DSH: the config of a first-party row such as `sandbox-policy` restarts that row and every plugin that injects it, the subagent runtime among them, and disposing the runtime ends every running subagent and the turns of the sessions it owned. No process restarts, so there is no boot scan. This plugin injects the same services, so it is disposed and applied again by such a reload; applied again in a running process it waits `delaySeconds`, then runs the same scan over the turns cut since it was disposed and continues them, with a notice that says a reload cut the turn. Background jobs are left alone (their sessions kept running). A reload that does not touch those services (a plugin update, a comment line, a community plugin's row) cuts nothing and finds nothing.
+A profile change can reload part of a running DSH: the config of a first-party row such as `sandbox-policy` restarts that row and every plugin that injects it, the subagent runtime among them, and disposing the runtime ends every running subagent and the turns of the sessions it owned. No process restarts, so there is no boot scan. This plugin injects the same services, so it is disposed and applied again by such a reload; applied again in a running process it waits for the plugins to load as at a start, then runs the same scan over the turns cut since it was disposed and continues them, with a notice that says a reload cut the turn. Background jobs are left alone (their sessions kept running). A reload that does not touch those services (a plugin update, a comment line, a community plugin's row) cuts nothing and finds nothing.
 
 ## Install
 
@@ -54,14 +54,14 @@ dsh plugin --profile web add @soffits/dsh-restart-resume
 
 The bundle adds one host row, `restart-resume`. It takes effect at the next DSH start.
 
-It runs on DSH 0.2.2 and 0.3. DSH 0.3 ships an optional bundle of its own, `@deepseek-ai/dsh-session-auto-resume` (off unless you switch on "Session auto-resume" under the Plugins page's experimental plugins, or mount its `session-auto-resume` row). It continues top-level sessions but never subagents. If both are on, it continues a cut top-level turn first and this plugin leaves that session alone, because it sees the newer turn; subagents and lost background jobs are still handled here.
+It runs on DSH 0.2.2 and 0.3. DSH 0.3 ships an optional bundle of its own, `@deepseek-ai/dsh-session-auto-resume` (off unless you switch on "Session auto-resume" under the Plugins page's experimental plugins, or mount its `session-auto-resume` row). It continues top-level sessions but never subagents. Use one or the other: with both on, a cut top-level session can get both messages, a session another plugin claims (see below) is continued as well as handed to its owner, and `maxResumes` no longer holds.
 
 ## Settings
 
 | Key | Default | |
 |---|---|---|
 | `enabled` | `true` | Scan after start. |
-| `delaySeconds` | `10` | Seconds after start before the scan. |
+| `maxWaitSeconds` | `10` | The scan starts once every plugin has loaded or failed to load, and at the latest this many seconds after this one did. |
 | `maxAgeMinutes` | `120` | A turn cut off longer ago than this is left alone. |
 | `maxResumes` | `3` | A session cut off again this many times in a row right after a resume is left alone. |
 | `resumeGoals` | `true` | Arm a resumed session's active goal again. |
@@ -73,7 +73,7 @@ For example, in a profile patch:
 ```yaml
 - id: restart-resume
   config:
-    delaySeconds: 20
+    maxWaitSeconds: 20
 ```
 
 ## Limits

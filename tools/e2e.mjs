@@ -113,6 +113,11 @@ const freePort = () =>
 			s.close(() => done(port));
 		});
 	});
+const MAX_WAIT_S = 30;
+const broken = join(profile, 'node_modules', 'e2e-broken');
+mkdirSync(broken);
+writeFileSync(join(broken, 'package.json'), JSON.stringify({ name: 'e2e-broken', version: '1.0.0', type: 'module', main: 'index.js' }));
+writeFileSync(join(broken, 'index.js'), "export const name = 'e2e-broken';\nexport async function apply() {\n\tthrow new Error('e2e: this plugin fails to load');\n}\n");
 const webPort = await freePort();
 const patch = join(root, 'patch.yml');
 writeFileSync(
@@ -153,6 +158,11 @@ writeFileSync(
 		'      config:',
 		'        host: 127.0.0.1',
 		`        port: ${webPort}`,
+		'    - id: e2e-broken',
+		'      name: e2e-broken',
+		'- id: restart-resume',
+		'  config:',
+		`    maxWaitSeconds: ${MAX_WAIT_S}`,
 		'',
 	].join('\n'),
 );
@@ -367,8 +377,13 @@ try {
 	const firstAnswer = (text) => modelLines().slice(beforeSecond).find((l) => l.text === text);
 	for (const text of ['CHILD-RESUMED-OK', ...(idle ? [] : ['ROOT-RESUMED-OK'])])
 		if (firstAnswer(text)) say(`${text} ${secondsIn(firstAnswer(text).at)} s after the process started`);
-	const scanned = await until('the end of the scan', () => existsSafe(join(state, 'last-scan.json')) && JSON.parse(readFileSync(join(state, 'last-scan.json'), 'utf8')), 300_000);
+	const scanned = await until('the end of the scan', () => {
+		const file = join(state, 'last-scan.json');
+		const record = existsSafe(file) && JSON.parse(readFileSync(file, 'utf8'));
+		return record && Date.parse(record.startedAt) >= startedAt && record;
+	}, 300_000);
 	say(`scan from ${secondsIn(Date.parse(scanned.startedAt))} s to ${secondsIn(Date.parse(scanned.doneAt))} s`);
+	expect(Date.parse(scanned.startedAt) - startedAt < MAX_WAIT_S * 1000, 'the scan did not wait for the plugin that fails to load');
 	expect(!scanned.skipped.some((s) => s.why.startsWith('log unreadable')), 'every log was readable');
 	await sleep(5000);
 	await second.stop('SIGTERM');

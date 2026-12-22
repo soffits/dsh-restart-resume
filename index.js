@@ -3,6 +3,7 @@ import z from '@deepseek-ai/schemastery';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { scan } from './src/resume.js';
 import { decisionLog, previousRun, recordStop, stateDir, writeScanRecord } from './src/state.js';
+import { whenLoaded } from './src/when-loaded.js';
 
 export const name = 'dsh-restart-resume';
 export const inject = ['sessionController', 'sessionQuery', 'agents', 'sessions'];
@@ -50,24 +51,6 @@ async function readSession(ctx, id) {
 	}
 }
 
-function whenLoaded(ctx, maxWaitSeconds, run) {
-	ctx.effect(() => {
-		let started = false;
-		const start = () => {
-			if (started) return;
-			started = true;
-			clearTimeout(timer);
-			run();
-		};
-		const timer = setTimeout(start, maxWaitSeconds * 1000);
-		void ctx.get('loader')?.await().then(start);
-		return () => {
-			started = true;
-			clearTimeout(timer);
-		};
-	});
-}
-
 const SCANNED = Symbol.for('dsh-restart-resume.scanned');
 const UNSCANNED_SINCE = Symbol.for('dsh-restart-resume.unscanned-since');
 const RELOAD_SLACK_MS = 30_000;
@@ -95,6 +78,7 @@ export function apply(ctx, config) {
 		globalThis[UNSCANNED_SINCE] ??= now;
 	});
 	const log = decisionLog(dir);
+	const onceLoaded = (run) => ctx.effect(() => whenLoaded(ctx.get('loader'), config.maxWaitSeconds * 1000, run));
 	const scanDeps = (extra) => ({
 		config,
 		log,
@@ -118,7 +102,7 @@ export function apply(ctx, config) {
 	if (globalThis[SCANNED]) {
 		const since = globalThis[UNSCANNED_SINCE];
 		if (!config.resumeAfterReload || since === undefined) return;
-		whenLoaded(ctx, config.maxWaitSeconds, () => {
+		onceLoaded(() => {
 			globalThis[UNSCANNED_SINCE] = undefined;
 			void log(`reload scan: the profile was reloaded at ${new Date(since).toISOString()}`);
 			scan(scanDeps({
@@ -149,7 +133,7 @@ export function apply(ctx, config) {
 		writeScanRecord(dir, { boot: iso(bootTime), startedAt: iso(startedAt), doneAt: iso(Date.now()), ...result });
 		await log(`scan done: ${result.roots.length} root(s), ${result.children.length} subagent(s) continued, ${result.claimed.length} handed to their owner`);
 	};
-	whenLoaded(ctx, config.maxWaitSeconds, () => {
+	onceLoaded(() => {
 		run().catch((error) => log(`scan failed: ${String(error)}`));
 	});
 }

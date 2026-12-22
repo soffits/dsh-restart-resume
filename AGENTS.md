@@ -4,9 +4,10 @@ A DeepSeek Harness host plugin: one scan per DSH process, shortly after start, t
 
 ## Layout
 
-- `index.js`: the plugin row. Config schema, the once-per-process guard, the timer, and the narrowed DSH services handed to the scan.
+- `index.js`: the plugin row. Config schema, the once-per-process guard, and the narrowed DSH services handed to the scan.
 - `src/detect.js`: pure rules on one session's header and events (was the last turn cut by a shutdown, is anything newer, which provider, scheduled or not, the resume streak, did the parent shut down too). No DSH imports, so the tests run it on plain fixtures.
-- `src/resume.js`: the scan. Lists sessions, judges each, continues children through their parent and roots in their own session, tells parents.
+- `src/resume.js`: the scan. Lists sessions, reads and judges them family by family, continues children through their parent and roots in their own session, tells parents.
+- `src/when-loaded.js`: when the scan starts: the loader has settled, or the longest wait is over.
 - `src/state.js`: the state directory and the decision log.
 - `test/fixtures/*.json`: real session logs, anonymised (content, tool data and ids replaced), cut at the moment DSH next started.
 - `tools/e2e.mjs`: the end-to-end check against a real DSH in a throwaway `DSH_HOME` under `.e2e/`, with a scripted OpenAI-compatible model.

@@ -8,7 +8,9 @@
 - **`last-scan.json` records each scan's outcome**, so a check after a restart reads what was continued, handed over or skipped instead of guessing from timing.
 
 - **One resumer for every provider.** Each provider plugin that resumed its own sessions saw only its model stream: dsh-oh-my-claude marked a session busy per stream, so a turn cut while DSH ran one of its tools was continued by nobody (three claude-code children in one restart). DSH's log records every cut, so this plugin continues all of them, and a provider plugin only reattaches its process (oh-my-claude `resumeAfterRestart: false`). Same shape as durable-execution systems: one recovery owner reading the journal.
-- **A short start delay (10 s)**, only for DSH to load sessions and agents; there is no other resumer to wait for.
+- **The scan starts when the loader has settled, failed plugins included, and after `maxWaitSeconds` at the latest.** Providers, presets and claims are registered by then; a fixed delay was either too long or a guess, and a plugin that never finishes loading must not hold it.
+- **Logs are read by id through `sessionPersistence`, not `sessionQuery`**: every `sessionQuery.readSession` lists all stored sessions first, which made the scan grow with sessions times logs (about a minute in a synthetic home with thousands of them, seconds now). Two at a time, because the storage keeps only two decoded logs.
+- **Families are continued independently, the one written last first**, so a long scan or a stuck session does not hold up the others; inside a family the order stays children, then root.
 
 ## Detection
 
@@ -26,11 +28,11 @@
 
 ## Resuming
 
-- **A child running again by the time its notice would go is skipped**: the scan reads every log before it acts, and a parent or person may re-prompt it meanwhile; that turn already carries the work.
+- **A child running again by the time its notice would go is skipped**: the scan reads a family's logs before it acts, and a parent or person may re-prompt it meanwhile; that turn already carries the work.
 - **Children through `subagents.sendMessage` from the parent Agent**: the public service method, which cold-resumes the child from its descriptor. The host-only prompt path in `dsh-subagent/internal` would keep our own source kind on the child's message, but it is an internal export.
 - **Children before roots**, so the root's message can name them; a root that a fast child's report already woke gets the notice steered into that running turn.
 - **Goal re-arm through `goals.resume`** after the notice, as neverdie does, instead of asking the model to call `update_goal` (which DSH accepts only from a direct human turn).
 - **One scan per process, only within five minutes of process start**: a config edit re-applies the row, and installing the plugin into a long-running DSH is not a restart.
 - **Notice source kind `restart-resume`, form `notice`**: DSH's v4 log accepts it (checked in the e2e run), and the streak count finds it.
 - **A reload scan keyed on this plugin's own disposal**: the subagent runtime and this plugin both inject `agents` and `sessions`, so a reload that disposes the runtime disposes and re-applies this plugin; the dispose time bounds which cuts are the reload's (30 s before it, for the order the disposals run in). A new hook into the runtime would depend on its internals; this one uses only the injection the plugin already has. Jobs are ignored in that scan: only the subagent runtime restarted, not the process.
-- Kept beside DSH 0.3's own `session-auto-resume` bundle instead of replacing it: that bundle never continues subagents and says nothing about killed background jobs. With both on, it continues a top-level turn at startup, before the scan's `delaySeconds`, and the scan skips the session as one with a newer turn, so nothing is continued twice.
+- **Instead of DSH 0.3's own `session-auto-resume` bundle, not beside it.** Tried together on 0.3.0-rc.3: it never continues subagents, so an idle parent never hears about a cut child; it can't leave a session out, so a claimed session is continued and handed over; its fixed text asks the model to delegate its subagents again; and its turns reset the streak `maxResumes` counts. Dropping only our root part would save about 20 lines. Retire this plugin once the bundle continues subagents and lets a plugin keep its own sessions.
