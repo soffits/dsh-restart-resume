@@ -164,6 +164,19 @@ test('an open turn keeps the age, reload and streak rules of any cut', () => {
 	});
 });
 
+test('a turn still open when the previous process stopped is cut at the stop, however long it was silent', () => {
+	const f = fixture('child-open-turn');
+	const written = f.events.at(-1).time;
+	const started = f.events.findLast((e) => e.type === 'turn/start').time;
+	const previousStop = written + 3 * 3_600_000;
+	const after = { bootTime: previousStop + 10_000, now: previousStop + 80_000, previousStop };
+	const verdict = atBoot(f, { ...after, previousStart: started - 1000 });
+	assert.equal(verdict.resume, true);
+	assert.equal(verdict.cut.time, previousStop);
+	assert.deepEqual(atBoot(f, { ...after, previousStart: started + 1 }), { resume: false, why: 'cut too long ago' }, 'a turn from an older process keeps its last write');
+	assert.deepEqual(atBoot(f, after), { resume: false, why: 'cut too long ago' }, 'an unknown previous start proves nothing');
+});
+
 test('an open turn written since this process started is running and left alone', () => {
 	const f = fixture('child-open-turn');
 	const verdict = atBoot(f, { bootTime: f.events.at(-1).time });
