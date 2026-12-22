@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A cut scheduled run is handed back to its scheduler again. DSH puts a `message-context` notice in front of a prompt a plugin sent; it was read as the turn's sender, so no turn was ever claimed and a cut job's answer was never delivered.
+
 ## [0.6.1]
 
 ### Fixed

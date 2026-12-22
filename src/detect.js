@@ -28,7 +28,7 @@ function turnStartBefore(events, endIndex) {
 	return -1;
 }
 
-const CONTEXT_KINDS = new Set(['agent-instructions', 'runtime-context', 'skill-catalog', 'time-context', 'compact-checkpoint']);
+const CONTEXT_KINDS = new Set(['agent-instructions', 'runtime-context', 'skill-catalog', 'time-context', 'compact-checkpoint', 'message-context']);
 
 export function turnSources(events, endIndex) {
 	const start = turnStartBefore(events, endIndex);
