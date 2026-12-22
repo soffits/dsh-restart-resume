@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0]
+
+### Changed
+
+- Cut sessions come back within seconds of DSH's start, however many sessions are stored. The scan read each log through a call that lists every stored session first; it now reads logs by id. In a synthetic home with thousands of sessions, the first one continues a few seconds after the process starts instead of about a minute.
+- The most recently active session and its subagents are continued first, without waiting for the other logs to be read.
+- **Breaking:** `delaySeconds` is now `maxWaitSeconds` (default 10). The scan starts once every plugin has loaded or failed to load, and at the latest after this time.
+- The README no longer says DSH's own `session-auto-resume` bundle can run beside this plugin: use one of them.
+
 ## [0.5.3]
 
 ### Changed

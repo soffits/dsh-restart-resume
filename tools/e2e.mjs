@@ -1,15 +1,19 @@
 #!/usr/bin/env node
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { zstdDecompressSync } from 'node:zlib';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.argv.includes('kill') ? 'kill' : 'term';
 const keep = process.argv.includes('--keep');
 const idle = process.argv.includes('idle');
+const option = (name) => Number(process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? 0);
+const others = option('others');
+const recent = option('recent');
 const root = join(REPO, '.e2e', `run-${mode}${idle ? '-idle' : ''}-${Date.now()}`);
 const home = join(root, 'home');
 const state = join(root, 'state');
@@ -109,6 +113,11 @@ const freePort = () =>
 			s.close(() => done(port));
 		});
 	});
+const MAX_WAIT_S = 30;
+const broken = join(profile, 'node_modules', 'e2e-broken');
+mkdirSync(broken);
+writeFileSync(join(broken, 'package.json'), JSON.stringify({ name: 'e2e-broken', version: '1.0.0', type: 'module', main: 'index.js' }));
+writeFileSync(join(broken, 'index.js'), "export const name = 'e2e-broken';\nexport async function apply() {\n\tthrow new Error('e2e: this plugin fails to load');\n}\n");
 const webPort = await freePort();
 const patch = join(root, 'patch.yml');
 writeFileSync(
@@ -135,9 +144,6 @@ writeFileSync(
 		'  config:',
 		'    provider: e2e',
 		'    model: m1',
-		'- id: restart-resume',
-		'  config:',
-		'    delaySeconds: 5',
 		'- insert:',
 		'    - id: workspace',
 		"      name: '@deepseek-ai/dsh-workspace'",
@@ -152,6 +158,11 @@ writeFileSync(
 		'      config:',
 		'        host: 127.0.0.1',
 		`        port: ${webPort}`,
+		'    - id: e2e-broken',
+		'      name: e2e-broken',
+		'- id: restart-resume',
+		'  config:',
+		`    maxWaitSeconds: ${MAX_WAIT_S}`,
 		'',
 	].join('\n'),
 );
@@ -261,6 +272,50 @@ function decodeFrames(buf) {
 	return Buffer.concat(parts);
 }
 
+const RECENT_TURNS = 100;
+const RECENT_BYTES = 1_800_000;
+
+function writeOthers(plainId) {
+	const dir = join(home, 'sessions');
+	const project = readdirSync(dir).find((ws) => readdirSync(join(dir, ws)).includes(plainId));
+	const from = join(dir, project, plainId);
+	const file = readdirSync(from).find((f) => f.startsWith('session.v'));
+	const [header, ...events] = sessionLogs().get(plainId);
+	const start = events.findLastIndex((e) => e.type === 'turn/start');
+	const end = events.findLastIndex((e) => e.type === 'turn/end');
+	const turn = events.slice(start, end + 1);
+	const firstTurn = turn[0].data.turn;
+	const encode = (lines) => zstdCompressSync(lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+	const now = Date.now();
+	for (let n = 0; n < others; n += 1) {
+		const isRecent = n < recent;
+		const id = randomUUID();
+		const age = isRecent ? 3_600_000 + n * 60_000 : 3 * 86_400_000 + n * 1000;
+		const log = [...events.slice(0, end + 1)];
+		for (let t = 1; isRecent && t <= RECENT_TURNS; t += 1) {
+			const ids = new Map();
+			for (const e of turn) {
+				const copy = JSON.parse(JSON.stringify(e), (key, value) => {
+					if (key === 'text' && e.type === 'user/message') return `${value} ${randomBytes(RECENT_BYTES / RECENT_TURNS / 2).toString('hex')}`;
+					if (key === 'id' && typeof value === 'string') return ids.get(value) ?? ids.set(value, randomUUID()).get(value);
+					return value;
+				});
+				copy.seq = log.length;
+				if (copy.data.turn !== undefined) copy.data.turn = firstTurn + t;
+				log.push(copy);
+			}
+		}
+		const last = log.at(-1).time;
+		const shifted = log.map((e) => ({ ...e, time: e.time - last + now - age }));
+		const to = join(dir, project, id);
+		mkdirSync(to);
+		const path = join(to, file);
+		writeFileSync(path, encode([{ ...header, id, createdAt: shifted[0].time }]));
+		for (let at = 0; at < shifted.length; at += 20) appendFileSync(path, encode(shifted.slice(at, at + 20)));
+		utimesSync(path, new Date(now - age), new Date(now - age));
+	}
+}
+
 const userTexts = (events) => events.filter((e) => e.type === 'user/message').map((e) => ({ kind: e.data?.source?.kind, text: textOf(e.data?.content) }));
 const turnEnds = (events) => events.filter((e) => e.type === 'turn/end').map((e) => (e.data.reason.kind === 'aborted' ? `aborted/${e.data.reason.reason?.kind}` : e.data.reason.kind));
 const modelLines = () => readFileSync(modelLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -287,6 +342,11 @@ try {
 	await first.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
 	const { sessionId: rootId } = await first.request('session/new', { cwd: work, mcpServers: [] });
 	say(`root session ${rootId}`);
+	let plainId;
+	if (others > 0) {
+		({ sessionId: plainId } = await first.request('session/new', { cwd: work, mcpServers: [] }));
+		for (let n = 0; n < 2; n += 1) await first.request('session/prompt', { sessionId: plainId, prompt: [{ type: 'text', text: 'E2E-OTHER: answer.' }] });
+	}
 	first.request('session/prompt', { sessionId: rootId, prompt: [{ type: 'text', text: 'E2E-ROOT: start one subagent, then wait.' }] }, 3_600_000).catch(() => {});
 	await until('root and child both sleeping', () => {
 		const lines = existsSafe(modelLog) ? modelLines() : [];
@@ -302,12 +362,29 @@ try {
 	expect(Boolean(childId), `a child of the root exists (${childId})`);
 	say(`after stop: root ends ${JSON.stringify(turnEnds(logs.get(rootId)))}, child ends ${JSON.stringify(turnEnds(logs.get(childId) ?? []))}`);
 
+	if (others > 0) {
+		writeOthers(plainId);
+		say(`${others} other sessions in the home, ${recent} of them with a log written in the last hours`);
+	}
+	const startedAt = Date.now();
 	const second = new Dsh('2');
 	const beforeSecond = modelLines().length;
 	await until('both resumed answers', () => {
 		const lines = modelLines().slice(beforeSecond);
 		return (idle || lines.some((l) => l.text === 'ROOT-RESUMED-OK')) && lines.some((l) => l.text === 'CHILD-RESUMED-OK') && lines.some((l) => l.text === 'ROOT-SAW-CHILD');
-	}, 120_000).catch((e) => say(String(e)));
+	}, 400_000).catch((e) => say(String(e)));
+	const secondsIn = (at) => ((at - startedAt) / 1000).toFixed(1);
+	const firstAnswer = (text) => modelLines().slice(beforeSecond).find((l) => l.text === text);
+	for (const text of ['CHILD-RESUMED-OK', ...(idle ? [] : ['ROOT-RESUMED-OK'])])
+		if (firstAnswer(text)) say(`${text} ${secondsIn(firstAnswer(text).at)} s after the process started`);
+	const scanned = await until('the end of the scan', () => {
+		const file = join(state, 'last-scan.json');
+		const record = existsSafe(file) && JSON.parse(readFileSync(file, 'utf8'));
+		return record && Date.parse(record.startedAt) >= startedAt && record;
+	}, 300_000);
+	say(`scan from ${secondsIn(Date.parse(scanned.startedAt))} s to ${secondsIn(Date.parse(scanned.doneAt))} s`);
+	expect(Date.parse(scanned.startedAt) - startedAt < MAX_WAIT_S * 1000, 'the scan did not wait for the plugin that fails to load');
+	expect(!scanned.skipped.some((s) => s.why.startsWith('log unreadable')), 'every log was readable');
 	await sleep(5000);
 	await second.stop('SIGTERM');
 

@@ -59,7 +59,6 @@ export async function scan(deps) {
 	const stop = deps.previousStop === undefined ? 'unknown' : new Date(deps.previousStop).toISOString();
 	await log(`scan: ${summaries.length} of ${listed.length} sessions changed recently; previous DSH stop ${stop}`);
 	const archived = deps.archived();
-	const plan = [];
 	const skipped = [];
 	const skip = async (id, why) => {
 		skipped.push({ id, why });
@@ -67,93 +66,118 @@ export async function scan(deps) {
 	};
 	for (const s of summaries.filter((s) => s.running)) await skip(s.sessionId, 'a turn runs in this process');
 	const wanted = summaries.filter((s) => !s.running && !(s.parentSessionId === undefined && archived.has(s.sessionId)));
-	const reads = await mapLimit(wanted, READ_CONCURRENCY, async (summary) => {
-		try {
-			return { snapshot: await deps.readSession(summary.sessionId) };
-		} catch (error) {
-			return { error };
-		}
+	const read = limited(READ_CONCURRENCY, deps.readSession);
+	const judge = (snapshot) => assess({
+		header: snapshot.session,
+		events: snapshot.events,
+		now,
+		maxAgeMs,
+		maxResumes: config.maxResumes,
+		bootTime: deps.bootTime ?? now,
+		previousStop: deps.previousStop,
+		previousStart: deps.previousStart,
+		cutNotBefore: deps.cutNotBefore,
 	});
-	for (const [index, summary] of wanted.entries()) {
-		const id = summary.sessionId;
-		const { snapshot, error } = reads[index];
-		if (snapshot === undefined) {
-			await skip(id, `log unreadable: ${String(error)}`);
-			continue;
+	const outcome = { roots: [], children: [], claimed: [], skipped };
+	const each = { read, judge, skip, outcome };
+	await Promise.all(families(wanted, listed).map((ids) => continueFamily(deps, ids, each)));
+	return outcome;
+}
+
+function families(wanted, listed) {
+	const parentOf = new Map(listed.map((s) => [s.sessionId, s.parentSessionId]));
+	const topOf = (id) => {
+		const seen = new Set();
+		let top = id;
+		while (parentOf.get(top) !== undefined && !seen.has(top)) {
+			seen.add(top);
+			top = parentOf.get(top);
 		}
-		const verdict = assess({
-			header: snapshot.session,
-			events: snapshot.events,
-			now,
-			maxAgeMs,
-			maxResumes: config.maxResumes,
-			bootTime: deps.bootTime ?? now,
-			previousStop: deps.previousStop,
-			previousStart: deps.previousStart,
-			cutNotBefore: deps.cutNotBefore,
-		});
-		if (!verdict.resume) {
-			if (verdict.why !== 'no turn has ended yet' && !verdict.why.startsWith('last turn ended completed'))
-				await skip(id, verdict.why);
-			continue;
-		}
-		if (verdict.child && verdict.cut?.kind === 'parent') {
-			let parent;
-			try {
-				parent = await deps.readSession(verdict.parentId);
-			} catch (error) {
-				await skip(id, `parent ${verdict.parentId} unreadable: ${String(error)}`);
-				continue;
-			}
-			if (!parentShutDown(parent.events, verdict.cut.time, deps.previousStop)) {
-				await skip(id, 'its parent was stopped, not shut down');
-				continue;
-			}
-		}
-		plan.push({ id, ...verdict });
+		return top;
+	};
+	const byTop = new Map();
+	for (const summary of [...wanted].sort((a, b) => lastWrite(b) - lastWrite(a))) {
+		const top = topOf(summary.sessionId);
+		byTop.set(top, [...(byTop.get(top) ?? []), summary.sessionId]);
 	}
+	return [...byTop.values()];
+}
+
+async function continueFamily(deps, ids, { read, judge, skip, outcome }) {
+	const snapshots = new Map();
+	const snapshotOf = (id) => {
+		if (!snapshots.has(id)) snapshots.set(id, read(id));
+		return snapshots.get(id);
+	};
+	const plan = (await Promise.all(ids.map((id) => verdictOf(deps, id, { snapshotOf, judge, skip })))).filter((item) => item !== undefined);
 
 	const continuedByParent = new Map();
-	const children = [];
 	for (const item of plan.filter((p) => p.child)) {
 		if (await resumeChild(deps, item, skip)) {
-			children.push(item.id);
+			outcome.children.push(item.id);
 			continuedByParent.set(item.parentId, [...(continuedByParent.get(item.parentId) ?? []), item.id]);
 		}
 	}
-	const roots = [];
-	const claimed = [];
 	for (const item of plan.filter((p) => !p.child)) {
 		const handler = item.cut && item.principal?.kind !== undefined ? deps.claims?.get(item.principal.kind) : undefined;
 		if (handler !== undefined) {
-			if (await handOver(deps, item, handler, skip)) claimed.push(item.id);
+			if (await handOver(deps, item, handler, skip)) outcome.claimed.push(item.id);
 			continue;
 		}
-		const told = continuedByParent.get(item.id);
-		if (await resumeRoot(deps, item, told, skip)) {
-			roots.push(item.id);
+		if (await resumeRoot(deps, item, continuedByParent.get(item.id), skip)) {
+			outcome.roots.push(item.id);
 			continuedByParent.delete(item.id);
 		}
 	}
-	for (const [parentId, ids] of continuedByParent) await tellParent(deps, parentId, ids);
-	return { roots, children, claimed, skipped };
+	for (const [parentId, children] of continuedByParent) await tellParent(deps, parentId, children);
+}
+
+async function verdictOf(deps, id, { snapshotOf, judge, skip }) {
+	let verdict;
+	try {
+		verdict = judge(await snapshotOf(id));
+	} catch (error) {
+		await skip(id, `log unreadable: ${String(error)}`);
+		return undefined;
+	}
+	if (!verdict.resume) {
+		if (verdict.why !== 'no turn has ended yet' && !verdict.why.startsWith('last turn ended completed')) await skip(id, verdict.why);
+		return undefined;
+	}
+	if (verdict.child && verdict.cut?.kind === 'parent') {
+		let parent;
+		try {
+			parent = await snapshotOf(verdict.parentId);
+		} catch (error) {
+			await skip(id, `parent ${verdict.parentId} unreadable: ${String(error)}`);
+			return undefined;
+		}
+		if (!parentShutDown(parent.events, verdict.cut.time, deps.previousStop)) {
+			await skip(id, 'its parent was stopped, not shut down');
+			return undefined;
+		}
+	}
+	return { id, ...verdict };
 }
 
 const lastWrite = (summary) => Math.max(summary.updatedAt ?? 0, summary.writtenAt ?? 0);
 
-export const READ_CONCURRENCY = 8;
+const READ_CONCURRENCY = 2;
 
-async function mapLimit(items, limit, fn) {
-	const out = new Array(items.length);
-	let next = 0;
-	const worker = async () => {
-		while (next < items.length) {
-			const index = next++;
-			out[index] = await fn(items[index]);
+function limited(limit, fn) {
+	const waiting = [];
+	let free = limit;
+	return async (...args) => {
+		if (free > 0) free -= 1;
+		else await new Promise((go) => waiting.push(go));
+		try {
+			return await fn(...args);
+		} finally {
+			const go = waiting.shift();
+			if (go) go();
+			else free += 1;
 		}
 	};
-	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-	return out;
 }
 
 async function handOver(deps, item, handler, skip) {

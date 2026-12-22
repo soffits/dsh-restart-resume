@@ -3,14 +3,15 @@ import z from '@deepseek-ai/schemastery';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { scan } from './src/resume.js';
 import { decisionLog, previousRun, recordStop, stateDir, writeScanRecord } from './src/state.js';
+import { whenLoaded } from './src/when-loaded.js';
 
 export const name = 'dsh-restart-resume';
 export const inject = ['sessionController', 'sessionQuery', 'agents', 'sessions'];
 
 export const Config = z.object({
 	enabled: z.boolean().default(true).description('Scan for cut-off turns after DSH starts.'),
-	delaySeconds: z.natural().max(600).default(10)
-		.description('Seconds after start before the scan, so DSH has loaded its sessions and agents.'),
+	maxWaitSeconds: z.natural().max(600).default(10)
+		.description('The scan starts as soon as every plugin has loaded, and at the latest this many seconds after this one did.'),
 	maxAgeMinutes: z.natural().min(1).max(1440).default(120).description('A turn cut longer ago than this is left alone.'),
 	maxResumes: z.natural().min(1).max(10).default(3)
 		.description('A session cut off again this many times in a row right after a resume is left alone.'),
@@ -21,17 +22,33 @@ export const Config = z.object({
 		.description('A session that started a background job the restart killed is looked at when it wrote within this many hours.'),
 });
 
-async function lastWrites(persistence, signal) {
-	const written = new Map();
-	if (persistence === undefined) return written;
-	for (const snapshot of await persistence.list({ signal })) {
-		const path = snapshot.location?.path;
-		if (path === undefined) continue;
-		try {
-			written.set(snapshot.header.id, (await stat(path)).mtimeMs);
-		} catch {}
+async function listSessions(ctx) {
+	const signal = AbortSignal.timeout(120_000);
+	const stored = (await ctx.get('sessionPersistence')?.list({ signal })) ?? [];
+	const mtimes = await Promise.all(stored.map(({ location }) => location && stat(location.path).then((s) => s.mtimeMs, () => undefined)));
+	const undated = stored.some(({ header }, index) => mtimes[index] === undefined && ctx.sessions.get(header.id) === undefined);
+	const listed = undated ? (await ctx.sessionController.list({}, signal)).items : [];
+	const updatedAt = new Map(listed.map((s) => [s.sessionId, s.updatedAt]));
+	return stored.map(({ header }, index) => ({
+		sessionId: header.id,
+		parentSessionId: header.parentSession,
+		writtenAt: mtimes[index],
+		updatedAt: updatedAt.get(header.id),
+		running: ctx.agents.get(header.id)?.status === 'running',
+	}));
+}
+
+async function readSession(ctx, id) {
+	const live = ctx.sessions.get(id);
+	if (live !== undefined) return { session: live.header, events: live.snapshotEvents() };
+	const persistence = ctx.get('sessionPersistence');
+	if (persistence === undefined) throw new Error('no session storage');
+	const handle = await persistence.open(id, 'read');
+	try {
+		return { session: handle.header, events: (await handle.read()).events };
+	} finally {
+		await handle.close();
 	}
-	return written;
 }
 
 const SCANNED = Symbol.for('dsh-restart-resume.scanned');
@@ -61,16 +78,13 @@ export function apply(ctx, config) {
 		globalThis[UNSCANNED_SINCE] ??= now;
 	});
 	const log = decisionLog(dir);
+	const onceLoaded = (run) => ctx.effect(() => whenLoaded(ctx.get('loader'), config.maxWaitSeconds * 1000, run));
 	const scanDeps = (extra) => ({
 		config,
 		log,
 		now: Date.now,
-		listSessions: async () => {
-			const signal = AbortSignal.timeout(120_000);
-			const [listed, written] = await Promise.all([ctx.sessionController.list({}, signal), lastWrites(ctx.get('sessionPersistence'), signal)]);
-			return listed.items.map((s) => (written.has(s.sessionId) ? { ...s, writtenAt: written.get(s.sessionId) } : s));
-		},
-		readSession: (id) => ctx.sessionQuery.readSession(id),
+		listSessions: () => listSessions(ctx),
+		readSession: (id) => readSession(ctx, id),
 		archived: () => new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? []),
 		liveAgent: (id) => ctx.agents.get(id),
 		resolveAgent: async (id) => {
@@ -88,19 +102,16 @@ export function apply(ctx, config) {
 	if (globalThis[SCANNED]) {
 		const since = globalThis[UNSCANNED_SINCE];
 		if (!config.resumeAfterReload || since === undefined) return;
-		ctx.effect(() => {
-			const timer = setTimeout(() => {
-				globalThis[UNSCANNED_SINCE] = undefined;
-				void log(`reload scan: the profile was reloaded at ${new Date(since).toISOString()}`);
-				scan(scanDeps({
-					cause: 'reload',
-					cutNotBefore: since - RELOAD_SLACK_MS,
-					previousStop: since,
-					bootTime: 0,
-				})).then((result) => log(`reload scan done: ${result.roots.length} root(s), ${result.children.length} subagent(s) continued, ${result.claimed.length} handed to their owner`))
-					.catch((error) => log(`reload scan failed: ${String(error)}`));
-			}, config.delaySeconds * 1000);
-			return () => clearTimeout(timer);
+		onceLoaded(() => {
+			globalThis[UNSCANNED_SINCE] = undefined;
+			void log(`reload scan: the profile was reloaded at ${new Date(since).toISOString()}`);
+			scan(scanDeps({
+				cause: 'reload',
+				cutNotBefore: since - RELOAD_SLACK_MS,
+				previousStop: since,
+				bootTime: 0,
+			})).then((result) => log(`reload scan done: ${result.roots.length} root(s), ${result.children.length} subagent(s) continued, ${result.claimed.length} handed to their owner`))
+				.catch((error) => log(`reload scan failed: ${String(error)}`));
 		});
 		return;
 	}
@@ -122,10 +133,7 @@ export function apply(ctx, config) {
 		writeScanRecord(dir, { boot: iso(bootTime), startedAt: iso(startedAt), doneAt: iso(Date.now()), ...result });
 		await log(`scan done: ${result.roots.length} root(s), ${result.children.length} subagent(s) continued, ${result.claimed.length} handed to their owner`);
 	};
-	ctx.effect(() => {
-		const timer = setTimeout(() => {
-			run().catch((error) => log(`scan failed: ${String(error)}`));
-		}, config.delaySeconds * 1000);
-		return () => clearTimeout(timer);
+	onceLoaded(() => {
+		run().catch((error) => log(`scan failed: ${String(error)}`));
 	});
 }

@@ -229,6 +229,47 @@ test('a scan after a reload leaves a turn cut before the reload alone', async ()
 	assert.ok(calls.some((c) => c[0] === 'log' && c[1].includes('cut before the reload')));
 });
 
+test('the newest session is read first and continued while older logs are still being read', async () => {
+	const { deps, calls } = fakeDsh({ ...Object.fromEntries(Array.from({ length: 20 }, (_, n) => [`old-${n}`, session('root-user-stop')])), R: session('root-claude-disposed') });
+	const list = deps.listSessions;
+	deps.listSessions = async () => (await list()).map((s) => ({ ...s, writtenAt: s.sessionId === 'R' ? deps.now() - 10_000 : deps.now() - 50_000 }));
+	const read = deps.readSession;
+	let release;
+	const slow = new Promise((go) => (release = go));
+	const started = [];
+	deps.readSession = async (id) => {
+		started.push(id);
+		if (id !== 'R') await slow;
+		return read(id);
+	};
+	deps.flush = async () => {
+		release();
+		return true;
+	};
+	const result = await scan(deps);
+	assert.equal(started[0], 'R');
+	assert.deepEqual(result.roots, ['R']);
+	assert.equal(started.length, 21, 'every log is still read, once');
+	assert.equal(calls.filter((c) => c[0] === 'followup').length, 1);
+});
+
+test('one family that cannot be continued does not hold up another', async () => {
+	const { deps, calls } = fakeDsh({
+		C: session('child-disposed', { origin: 'subagent', parentSession: 'P' }),
+		P: session('parent-running'),
+		R: session('root-claude-disposed'),
+	});
+	let fail;
+	deps.subagents.sendMessage = () => new Promise((_, reject) => (fail = reject));
+	deps.flush = async () => {
+		fail(new Error('timed out'));
+		return true;
+	};
+	const result = await scan(deps);
+	assert.deepEqual(continued(result), { roots: ['R'], children: [] });
+	assert.ok(calls.some((c) => c[0] === 'log' && c[1] === 'skip C: resume through parent P failed: Error: timed out'));
+});
+
 const BOOT = Date.parse('2026-12-10T09:32:24Z');
 const DAY = 86_400_000;
 const openTurnDsh = (sessions, options = {}) => {
