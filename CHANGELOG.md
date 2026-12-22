@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1]
+
+### Fixed
+
+- A turn that had written nothing for longer than `maxAgeMinutes` but was still open when DSH stopped (a hung model request) is continued. Its age counts from the stop, not from its last write; before, it was skipped as "cut too long ago".
+
 ## [0.6.0]
 
 ### Changed

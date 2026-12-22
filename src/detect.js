@@ -138,17 +138,19 @@ function openTurn(events) {
 	return undefined;
 }
 
-function closeOpenTurn(events, bootTime) {
+function closeOpenTurn(events, bootTime, previousStop, previousStart) {
 	const turn = openTurn(events);
 	if (turn === undefined) return { events };
 	const last = events[events.length - 1];
-	if ((last.time ?? 0) >= bootTime) return { events, running: true };
-	const end = { type: 'turn/end', seq: last.seq + 1, time: last.time, data: { turn, reason: { kind: 'interrupted' } } };
+	const written = last.time ?? 0;
+	if (written >= bootTime) return { events, running: true };
+	const ranUntilStop = previousStop > written && lastTurnStart(events) >= previousStart;
+	const end = { type: 'turn/end', seq: last.seq + 1, time: ranUntilStop ? previousStop : written, data: { turn, reason: { kind: 'interrupted' } } };
 	return { events: [...events, end], closed: true };
 }
 
 export function assess({ header, events: logged, now, maxAgeMs, maxResumes, bootTime = now, previousStop, previousStart, cutNotBefore }) {
-	const { events, running, closed } = closeOpenTurn(logged, bootTime);
+	const { events, running, closed } = closeOpenTurn(logged, bootTime, previousStop, previousStart);
 	if (running) return { resume: false, why: 'its turn is open and was written in this process' };
 	const child = header.origin === 'subagent' && Boolean(header.parentSession);
 	const jobs = lostJobs(events, bootTime, previousStop, previousStart);
