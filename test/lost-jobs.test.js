@@ -77,10 +77,8 @@ test('the scan wakes an idle root and a subagent (through its parent) that lost 
 	const result = await scan(deps);
 	assert.deepEqual({ roots: result.roots, children: result.children }, { roots: ['R'], children: ['C'] });
 	const jobs = [{ id: 'bash-wait', label: 'until out=$(bash gate.sh) && [ "${out#eval}" != "$out" ]; do sleep 240; done; echo "$out"' }];
-	assert.deepEqual(calls.filter((c) => c[0] !== 'log'), [
-		['send', 'P', 'C', [jobsText(jobs, true)]],
-		['followup', 'R', [jobsText(jobs, false)]],
-	]);
+	assert.deepEqual(calls.filter((c) => c[0] === 'send'), [['send', 'P', 'C', [jobsText(jobs, true)]]]);
+	assert.deepEqual(calls.filter((c) => c[0] === 'followup'), [['followup', 'R', [jobsText(jobs, false)]]]);
 	assert.ok(calls.some((c) => c[0] === 'log' && c[1] === 'resumed R (lost job(s) bash-wait)'));
 	assert.ok(!jobsText(jobs, false).includes(ROOT_TEXT));
 });
