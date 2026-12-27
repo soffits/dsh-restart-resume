@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0]
+
+### Changed
+
+- Runs on DSH 0.4 as well: `engines.dsh` now ends below 0.5 (it was `<0.4.0-0`). Checked on DSH 0.4.0-rc.1; 0.3 keeps working.
+
 ## [0.6.2]
 
 ### Fixed
