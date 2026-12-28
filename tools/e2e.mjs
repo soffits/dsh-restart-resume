@@ -11,10 +11,11 @@ const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.argv.includes('kill') ? 'kill' : 'term';
 const keep = process.argv.includes('--keep');
 const idle = process.argv.includes('idle');
+const unread = process.argv.includes('unread');
 const option = (name) => Number(process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? 0);
 const others = option('others');
 const recent = option('recent');
-const root = join(REPO, '.e2e', `run-${mode}${idle ? '-idle' : ''}-${Date.now()}`);
+const root = join(REPO, '.e2e', `run-${mode}${idle ? '-idle' : ''}${unread ? '-unread' : ''}-${Date.now()}`);
 const home = join(root, 'home');
 const state = join(root, 'state');
 const work = join(root, 'work');
@@ -34,6 +35,7 @@ function decide(body) {
 	const lastUser = textOf(users.at(-1)?.content);
 	const last = messages.at(-1);
 	const toolNames = (body.tools ?? []).map((t) => t.function?.name);
+	if (all.includes('E2E-LATE')) return { who: 'late', text: 'LATE', heard: ['E2E-LATE-CLAIMED', 'E2E-LATE-QUEUED'].filter((word) => all.includes(word)) };
 	if (all.includes('E2E-CHILD')) {
 		if (lastUser.includes('[Restart Resume]') && last?.role === 'user') return { who: 'child', text: 'CHILD-RESUMED-OK' };
 		if (!messages.some((m) => m.tool_calls?.length)) return { who: 'child', tool: ['bash', { command: 'sleep 600', description: 'wait' }] };
@@ -118,6 +120,28 @@ const broken = join(profile, 'node_modules', 'e2e-broken');
 mkdirSync(broken);
 writeFileSync(join(broken, 'package.json'), JSON.stringify({ name: 'e2e-broken', version: '1.0.0', type: 'module', main: 'index.js' }));
 writeFileSync(join(broken, 'index.js'), "export const name = 'e2e-broken';\nexport async function apply() {\n\tthrow new Error('e2e: this plugin fails to load');\n}\n");
+const sender = join(profile, 'node_modules', 'e2e-sender');
+mkdirSync(sender);
+writeFileSync(join(sender, 'package.json'), JSON.stringify({ name: 'e2e-sender', version: '1.0.0', type: 'module', main: 'index.js' }));
+writeFileSync(join(sender, 'index.js'), `import { existsSync, readFileSync, rmSync } from 'node:fs';
+export const name = 'e2e-sender';
+export const inject = ['agents'];
+export function apply(ctx) {
+	const file = ${JSON.stringify(join(root, 'send.json'))};
+	const timer = setInterval(() => {
+		if (!existsSync(file)) return;
+		const { sessionId, messages } = JSON.parse(readFileSync(file, 'utf8'));
+		rmSync(file);
+		for (const { id, text } of messages) ctx.agents.get(sessionId).followup({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user', rpcId: id } });
+	}, 200);
+	ctx.effect(() => () => clearInterval(timer));
+	ctx.on('agent/pre-step', async ({ messages, signal }, next) => {
+		if (existsSync(${JSON.stringify(join(root, 'hold'))}) && messages.some((m) => m.content?.some((p) => p.text?.includes('E2E-LATE'))))
+			await new Promise((done) => signal.addEventListener('abort', done, { once: true }));
+		return next();
+	}, { global: true });
+}
+`);
 const webPort = await freePort();
 const patch = join(root, 'patch.yml');
 writeFileSync(
@@ -160,6 +184,8 @@ writeFileSync(
 		`        port: ${webPort}`,
 		'    - id: e2e-broken',
 		'      name: e2e-broken',
+		'    - id: e2e-sender',
+		'      name: e2e-sender',
 		'- id: restart-resume',
 		'  config:',
 		`    maxWaitSeconds: ${MAX_WAIT_S}`,
@@ -336,7 +362,39 @@ const expect = (ok, line) => {
 	if (!ok) failures.push(line);
 };
 
-try {
+async function unreadMessages() {
+	const words = ['E2E-LATE-CLAIMED', 'E2E-LATE-QUEUED'];
+	const first = new Dsh('1');
+	await first.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
+	const { sessionId } = await first.request('session/new', { cwd: work, mcpServers: [] });
+	await first.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'E2E-OTHER: answer.' }] });
+	const hold = join(root, 'hold');
+	writeFileSync(hold, '');
+	writeFileSync(join(root, 'send.json'), JSON.stringify({ sessionId, messages: words.map((text) => ({ id: randomUUID(), text })) }));
+	await sleep(2000);
+	say(`stopping DSH with ${mode === 'kill' ? 'SIGKILL' : 'SIGTERM'} before the model reads two messages`);
+	await first.stop(mode === 'kill' ? 'SIGKILL' : 'SIGTERM');
+	rmSync(hold);
+	const stopped = existsSafe(join(state, 'stopped.json')) ? JSON.parse(readFileSync(join(state, 'stopped.json'), 'utf8')).at : undefined;
+	for (const e of sessionLogs().get(sessionId).slice(-8))
+		say(`${e.time - (stopped ?? e.time)} ms from the recorded stop: ${e.type} ${JSON.stringify({ ...e.data, inserted: e.data?.inserted?.map((m) => textOf(m.content)) }).slice(0, 160)}`);
+	const second = new Dsh('2');
+	const late = () => modelLines().filter((l) => l.who === 'late');
+	await until('an answer to the unread messages', () => late().length > 0, 60_000).catch((e) => say(String(e)));
+	await sleep(3000);
+	await second.stop('SIGTERM');
+	if (mode === 'term') expect(late().length > 0 && words.every((w) => late()[0].heard.includes(w)), 'the first answer after the start has read both messages');
+	const read = userTexts(sessionLogs().get(sessionId)).map((m) => m.text).filter((text) => words.includes(text));
+	expect(read.length === words.length, `each message reached the model once (got ${read.join(', ') || 'none'})`);
+	const answers = late().length;
+	const third = new Dsh('3');
+	await sleep(15_000);
+	await third.stop('SIGTERM');
+	expect(late().length === answers, 'the third start sends nothing again');
+	say(`resume.log:\n${readFileSync(join(state, 'resume.log'), 'utf8')}`);
+}
+
+async function cutWork() {
 	say(`home ${home}, model on :${modelPort}, mode ${mode}`);
 	const first = new Dsh('1');
 	await first.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
@@ -413,6 +471,10 @@ try {
 	expect(third_lines.length === 0, `no model call for root or child after the third start (got ${third_lines.length})`);
 	const resumeLog = readFileSync(join(state, 'resume.log'), 'utf8');
 	say(`resume.log:\n${resumeLog}`);
+}
+
+try {
+	await (unread ? unreadMessages() : cutWork());
 } catch (error) {
 	failures.push(String(error?.stack ?? error));
 	say(`error: ${error?.stack ?? error}`);

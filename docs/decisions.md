@@ -26,7 +26,12 @@
 - **Killed background jobs count as cut work.** A session that ended its turn waiting for a job's report is as stuck after a restart as one cut mid-turn, and no provider plugin wakes it, so these are continued on every provider. Lost means registered before this process started and never settled (DSH's job registry lives in the process; real logs after a graceful restart show no settlement), or settled by teardown within 2 minutes of the recorded stop. A teardown at any other time is DSH disposing the owner (a subagent going idle, an archive), not a restart, and is left alone.
 - **Wider listing window for killed jobs** (`jobMaxAgeHours`, 24 h): a session waiting on a long job last wrote when it started it.
 
+- **Unread input is found by folding the inbox splices of the cut turn**: what it claimed without reaching a step, and what was canceled within 5 s of the stop with no step after it (DSH's teardown cancels the whole inbox, seen 50 ms before the recorded stop). An earlier cancellation is a person withdrawing a message or a provider steering it into its model, and stays gone. Only a `disposed` end needs this: after a hard death DSH keeps the queue and restores the claim itself. When a DSH version returns the messages to the queue at a graceful stop, they are found still queued and nothing is added.
+- **Only `user` and `agent-message` input is put back**: somebody wrote it and waits for an answer. Notices about stopped subagents and context blocks are out of date after the start.
+
 ## Resuming
+
+- **Unread messages are injected before the notice**, so one step claims all of them and the model never answers the notice without having seen them. They keep their ids, so a log reader counts each once.
 
 - **A child running again by the time its notice would go is skipped**: the scan reads a family's logs before it acts, and a parent or person may re-prompt it meanwhile; that turn already carries the work.
 - **Children through `subagents.sendMessage` from the parent Agent**: the public service method, which cold-resumes the child from its descriptor. The host-only prompt path in `dsh-subagent/internal` would keep our own source kind on the child's message, but it is an internal export.

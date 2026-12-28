@@ -28,9 +28,16 @@ export function jobsText(jobs, child) {
 		+ `and start again what still matters${child ? ', then report to your parent as before' : ''}.`;
 }
 
+export function unreadText(cause, count) {
+	const one = count === 1;
+	return `[Restart Resume] ${CAUSES[cause].what} before you had read the ${one ? 'message' : `${count} messages`} just above this notice. `
+		+ `Read ${one ? 'it' : 'them'} as new and answer ${one ? 'it' : 'them'} now.`;
+}
+
 export function noticeTexts(item, cause = 'restart') {
 	const texts = [];
-	if (item.cut) texts.push(cutText(cause, item.child));
+	if (item.cut && !(item.unread && item.unstarted)) texts.push(cutText(cause, item.child));
+	if (item.unread) texts.push(unreadText(cause, item.unread.length));
 	if (item.jobs?.length) texts.push(jobsText(item.jobs, item.child));
 	return texts;
 }
@@ -38,6 +45,7 @@ export function noticeTexts(item, cause = 'restart') {
 function what(item) {
 	const parts = [];
 	if (item.cut) parts.push(`turn ${item.cut.turn} ${item.cut.open ? 'left open' : `ended ${item.cut.kind}`}`);
+	if (item.unread) parts.push(`${item.unread.length} unread message(s) put back`);
 	if (item.jobs?.length) parts.push(`lost job(s) ${item.jobs.map((job) => job.id).join(', ')}`);
 	return parts.join('; ');
 }
@@ -122,6 +130,8 @@ async function continueFamily(deps, ids, { read, judge, skip, outcome }) {
 		const handler = item.cut && item.principal?.kind !== undefined ? deps.claims?.get(item.principal.kind) : undefined;
 		if (handler !== undefined) {
 			if (await handOver(deps, item, handler, skip)) outcome.claimed.push(item.id);
+			const unread = item.unread?.filter((message) => message.source.principal?.kind !== item.principal.kind) ?? [];
+			if (unread.length > 0) await resumeRoot(deps, { id: item.id, child: false, unread }, undefined, skip);
 			continue;
 		}
 		if (await resumeRoot(deps, item, continuedByParent.get(item.id), skip)) {
@@ -215,6 +225,7 @@ async function resumeRoot(deps, item, children, skip) {
 		const texts = noticeTexts(item, deps.cause);
 		const message = notice(deps, children ? [...texts, childrenText(children)] : texts);
 		const running = agent.status === 'running';
+		for (const unread of item.unread ?? []) agent.inject(unread);
 		if (running) agent.steer(message);
 		else agent.followup(message);
 		if (deps.flush && !(await deps.flush(agent.session))) throw new Error('the session log did not take the notice');

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A message DSH dropped when it stopped is answered after the start. DSH 0.4 clears a session's waiting input at a graceful stop and loses a message whose turn was cut before its first model step; the resumed turn only heard "continue" and never saw it. Such messages now go back into the session, under their own ids, in front of the notice.
+
 ## [0.7.0]
 
 ### Changed
