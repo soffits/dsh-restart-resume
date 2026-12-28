@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { lastCut } from '../src/detect.js';
-import { CHILD_TEXT, childrenText, cutText, ROOT_TEXT, scan } from '../src/resume.js';
+import { CHILD_TEXT, childrenText, cutText, ROOT_TEXT, scan, unreadText } from '../src/resume.js';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'));
 const CONFIG = { maxAgeMinutes: 1440 * 3, maxResumes: 3, resumeGoals: true };
@@ -17,6 +17,7 @@ function fakeDsh(sessions, options = {}) {
 		status: options.running?.includes(id) ? 'running' : 'idle',
 		followup: (m) => calls.push(['followup', id, m.content.map((b) => b.text), m.source.kind]),
 		steer: (m) => calls.push(['steer', id, m.content.map((b) => b.text)]),
+		inject: (m) => calls.push(['inject', id, m.id]),
 	});
 	for (const id of options.running ?? []) live.set(id, agent(id));
 	const cutTimes = Object.values(sessions).map((s) => lastCut(s.events)?.time ?? 0);
@@ -309,5 +310,41 @@ test('an open turn running in this process is left alone, and the scan says why'
 	assert.deepEqual(result.skipped, [
 		{ id: 'L', why: 'a turn runs in this process' },
 		{ id: 'C', why: 'its turn is open and was written in this process' },
+	]);
+});
+
+const unreadSession = (source = { kind: 'user' }) => {
+	const at = 1_000_000;
+	const late = { id: 'late', source: { kind: 'user' }, content: [] };
+	return {
+		header: {},
+		events: [
+			{ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [{ id: 'first', source, content: [] }] } },
+			{ type: 'turn/start', data: { turn: 1 } },
+			{ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+			{ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [late] } },
+			{ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } },
+			{ type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'disposed' } } } },
+		].map((event, seq) => ({ seq, time: at + seq, ...event })),
+	};
+};
+
+test('unread messages go back in front of the notice, which asks for an answer to them', async () => {
+	const { deps, calls } = fakeDsh({ R: unreadSession() });
+	assert.deepEqual(continued(await scan(deps)), { roots: ['R'], children: [] });
+	assert.deepEqual(calls.filter((c) => c[0] === 'inject' || c[0] === 'followup'), [
+		['inject', 'R', 'first'],
+		['inject', 'R', 'late'],
+		['followup', 'R', [unreadText('restart', 2)], 'restart-resume'],
+	]);
+});
+
+test('a scheduled prompt goes to its scheduler and a message queued behind it is still put back', async () => {
+	const { deps, calls } = fakeDsh({ R: unreadSession({ kind: 'user', principal: { kind: 'cron-job', id: 'job-1' } }) });
+	deps.claims = new Map([['cron-job', async () => ({ continued: true })]]);
+	assert.deepEqual((await scan(deps)).claimed, ['R']);
+	assert.deepEqual(calls.filter((c) => c[0] === 'inject' || c[0] === 'followup'), [
+		['inject', 'R', 'late'],
+		['followup', 'R', [unreadText('restart', 1)], 'restart-resume'],
 	]);
 });

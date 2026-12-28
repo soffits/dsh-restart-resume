@@ -53,6 +53,32 @@ export function turnPrincipal(events, endIndex) {
 	return undefined;
 }
 
+const WRITTEN_KINDS = new Set(['user', 'agent-message']);
+
+export function unreadMessages(events, cut, previousStop = cut.time) {
+	if (cut.kind !== 'disposed') return [];
+	const queues = { 'next-turn': [], 'next-step': [] };
+	let claimed = [];
+	let cleared = [];
+	for (const event of events.slice(0, cut.index)) {
+		if (event.type === 'turn/start' || event.type === 'step/start') {
+			claimed = [];
+			cleared = [];
+		}
+		if (event.type !== 'agent/inbox/spliced') continue;
+		const { target, start, removedCount = 0, inserted, outcome } = event.data;
+		const removed = queues[target].splice(start, removedCount, ...inserted);
+		if (outcome !== 'canceled') claimed.push(...removed);
+		else if (inserted.length === 0 && Math.abs(event.time - previousStop) <= SAME_CUT_MS) cleared.push(...removed);
+	}
+	const queued = new Set(Object.values(queues).flat().map((message) => message.id));
+	return [...claimed, ...cleared].filter((message) => WRITTEN_KINDS.has(message.source?.kind) && !queued.has(message.id));
+}
+
+function neverStepped(events, cut) {
+	return !events.slice(turnStartBefore(events, cut.index), cut.index).some((event) => event.type === 'step/start');
+}
+
 export function resumeStreak(events) {
 	let streak = 0;
 	let end = events.length;
@@ -163,14 +189,20 @@ export function assess({ header, events: logged, now, maxAgeMs, maxResumes, boot
 		if (cut === undefined) return { resume: false, why: 'no turn has ended yet' };
 		return { resume: false, why: `last turn ended ${cut.kind}` };
 	}
-	if (now - cut.time > maxAgeMs) return { resume: false, why: 'cut too long ago' };
+	const unread = child ? [] : unreadMessages(events, cut, previousStop);
+	if (now - cut.time > maxAgeMs && unread.length === 0) return { resume: false, why: 'cut too long ago' };
 	if (cutNotBefore !== undefined && cut.time < cutNotBefore) return { resume: false, why: 'cut before the reload' };
 	if (cut.waiting.includes(NOTICE_KIND)) return { resume: false, why: 'a resume notice is already waiting' };
 	if (resumeStreak(events) >= maxResumes)
 		return { resume: false, why: `already resumed ${maxResumes} times in a row` };
 	if (child) return { resume: true, child, parentId: header.parentSession, cut, jobs };
-	const principal = turnPrincipal(events, cut.index);
-	return principal === undefined ? { resume: true, child, cut, jobs } : { resume: true, child, cut, jobs, principal };
+	const unstarted = neverStepped(events, cut);
+	const principal = turnPrincipal(events, cut.index) ?? (unstarted ? unread[0]?.source.principal : undefined);
+	return {
+		resume: true, child, cut, jobs,
+		...(principal === undefined ? {} : { principal }),
+		...(unread.length === 0 ? {} : { unread, unstarted }),
+	};
 }
 
 export const SAME_CUT_MS = 5_000;
