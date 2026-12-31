@@ -33,6 +33,15 @@ test('a cut scheduled run names the job that started it', () => {
 	assert.equal(judge(fixture('root-scheduled-notice')).principal?.id, 'job-1', 'a notice about the message is not its sender');
 });
 
+test('a record of a post into the chat does not name who started the turn', () => {
+	const f = fixture('root-claude-disposed');
+	const at = f.events.findLastIndex((event) => event.type === 'user/message' && event.data.source?.kind === 'user');
+	const post = structuredClone(f.events[at]);
+	post.data.source = { kind: 'telegram-post', form: 'notice', principal: { kind: 'cron-job', channel: 'cron', id: 'job-1' } };
+	const events = f.events.toSpliced(at, 0, post);
+	assert.equal(judge({ ...f, events }).principal, undefined);
+});
+
 test('a subagent cut by a hard death or a graceful stop is resumed through its parent', () => {
 	for (const name of ['child-interrupted', 'child-disposed']) {
 		const verdict = judge(fixture(name));
