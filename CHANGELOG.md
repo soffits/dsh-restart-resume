@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.7.2]
+
+### Fixed
+
+- A chat is no longer taken for a scheduled run because a job posted a notice into it. The record of that post in the cut turn named the job as its sender, so the session was handed to the scheduler and left cut.
+
 ## [0.7.1]
 
 ### Fixed
